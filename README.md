@@ -1,36 +1,50 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Sable — Investing Assistant (prototype)
 
-## Getting Started
+A personal investing assistant that helps people figure out how much they can safely invest and
+where to put it, with clear reasoning behind every suggestion. This is a working prototype built
+with realistic mock data — no real brokerage or market-data integration yet.
 
-First, run the development server:
+## Getting started
+
+Requires Node.js 18.18+ (this repo was scaffolded with Next.js 16, which needs a current Node).
 
 ```bash
+npm install
 npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Open [http://localhost:3000](http://localhost:3000) — it redirects to `/dashboard`.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+### Enabling the AI chat widget
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+The chat bubble in the bottom-right corner talks to the Claude API. To enable it:
 
-## Learn More
+```bash
+cp .env.local.example .env.local
+# then edit .env.local and set ANTHROPIC_API_KEY
+```
 
-To learn more about Next.js, take a look at the following resources:
+Without a key, the rest of the app works normally — the chat widget just shows a friendly
+"not connected yet" message instead of erroring out.
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+## What's here
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+- **Dashboard** — portfolio value, performance chart (with benchmark overlay), safe-to-invest
+  callout, top holdings, allocation breakdown, risk score, recent activity.
+- **Markets** — search + trending tickers across Stocks / Funds / Bonds, with a per-security
+  detail page (price chart, key stats, plain-language "why", catalysts up/down, news).
+- **Finances** — cash flow breakdown, safe-to-invest calculation, emergency fund tracker, debt
+  snapshot, and an editable financial intake form.
+- **Watchlist / Goals / Learn / Profile** — research without commitment, goal tracking, a
+  glossary + articles, and account/risk/notification settings.
+- **Onboarding** — first-run risk questionnaire + financial intake + plain-language explanation
+  of how recommendations work.
+- **AI chat widget** — global, context-aware (knows what page/ticker you're on), persistent
+  history, wired to the Claude API (`src/app/api/chat/route.ts`).
 
-## Deploy on Vercel
+All data lives in `src/lib/mock-data.ts` (deterministic, seeded — same numbers every load) and a
+few localStorage-backed stores (`src/lib/*-store.ts`) for anything the user edits in the UI.
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+## Stack
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+Next.js 16 (App Router) · TypeScript · Tailwind CSS v4 · Recharts · `@anthropic-ai/sdk`
