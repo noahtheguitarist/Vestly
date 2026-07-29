@@ -12,18 +12,22 @@ import { RiskSlider } from "@/components/charts/RiskSlider";
 import { Sparkline } from "@/components/charts/Sparkline";
 import {
   ACTIVITY_FEED,
-  CASH_UNINVESTED,
-  PORTFOLIO_TOTAL_VALUE,
   USER_PROFILE,
-  assetAllocation,
   changeOverTimeframe,
   getSecurity,
   historyForTimeframe,
   portfolioHistory,
   safeToInvest,
-  topHoldings,
   FINANCIAL_INTAKE,
 } from "@/lib/mock-data";
+import {
+  usePortfolio,
+  totalValue,
+  holdingsValue,
+  topHoldingsFrom,
+  allocationFrom,
+  priceFor,
+} from "@/lib/portfolio-store";
 import { formatCurrency, formatDate } from "@/lib/format";
 import type { Timeframe } from "@/lib/types";
 import { useAnnouncePage } from "@/lib/page-context";
@@ -36,17 +40,20 @@ export default function DashboardPage() {
 
   useEffect(() => setMounted(true), []);
 
+  const { data: portfolio } = usePortfolio();
+  const totalPortfolio = totalValue(portfolio);
+  const investedValue = holdingsValue(portfolio);
+
   const history = portfolioHistory(timeframe);
   const { dollarChange, pctChange } = changeOverTimeframe(history);
-  const allocation = assetAllocation();
-  const holdings = topHoldings(5);
+  const allocation = allocationFrom(portfolio);
+  const holdings = topHoldingsFrom(portfolio, 5);
   const { amount: safeAmount, reasons } = safeToInvest(FINANCIAL_INTAKE);
 
   // KPI tiles — three timeframe returns + cash on hand
   const dayChange = changeOverTimeframe(portfolioHistory("1D"));
   const yearChange = changeOverTimeframe(portfolioHistory("1Y"));
   const allChange = changeOverTimeframe(portfolioHistory("ALL"));
-  const investedValue = PORTFOLIO_TOTAL_VALUE - CASH_UNINVESTED;
 
   return (
     <div className="mx-auto max-w-6xl space-y-5">
@@ -55,7 +62,7 @@ export default function DashboardPage() {
         <p className="text-sm text-text-muted">Total portfolio value</p>
         <div className="mt-1 flex flex-wrap items-baseline gap-3">
           <h1 className="stat-num text-4xl font-medium tracking-tight text-text-primary md:text-5xl">
-            {formatCurrency(PORTFOLIO_TOTAL_VALUE, { maxFractionDigits: 2 })}
+            {formatCurrency(totalPortfolio, { maxFractionDigits: 2 })}
           </h1>
           {mounted && <ChangeBadge dollarChange={dollarChange} pctChange={pctChange} />}
           <span className="text-xs text-text-muted">
@@ -69,7 +76,7 @@ export default function DashboardPage() {
         <StatTile label="Today" value={formatCurrency(dayChange.dollarChange)} pct={dayChange.pctChange} mounted={mounted} />
         <StatTile label="Past year" value={formatCurrency(yearChange.dollarChange)} pct={yearChange.pctChange} mounted={mounted} />
         <StatTile label="All-time" value={formatCurrency(allChange.dollarChange)} pct={allChange.pctChange} mounted={mounted} />
-        <StatTile label="Cash on hand" value={formatCurrency(CASH_UNINVESTED)} accent="amber" caption={`${formatCurrency(investedValue)} invested`} />
+        <StatTile label="Cash on hand" value={formatCurrency(portfolio.cash)} accent="amber" caption={`${formatCurrency(investedValue)} invested`} />
       </div>
 
       {/* Performance graph */}
@@ -147,24 +154,42 @@ export default function DashboardPage() {
       <Card>
         <CardHeader title="Top holdings" subtitle="By % of portfolio" />
         <div className="divide-y divide-border">
-          {holdings.map(({ holding, security, value }) => {
-            const hHistory = historyForTimeframe(security.history, timeframe, security.ticker);
-            const { dollarChange: hDollar, pctChange: hPct } = changeOverTimeframe(hHistory);
-            const pctOfPortfolio = (value / PORTFOLIO_TOTAL_VALUE) * 100;
+          {holdings.length === 0 && (
+            <p className="py-6 text-center text-sm text-text-muted">
+              No positions yet.{" "}
+              <Link href="/markets" className="text-brand hover:underline">
+                Find something to invest in
+              </Link>
+              .
+            </p>
+          )}
+          {holdings.map(({ holding, value }) => {
+            const sec = getSecurity(holding.ticker);
+            const hHistory = sec ? historyForTimeframe(sec.history, timeframe, holding.ticker) : null;
+            const change = hHistory
+              ? changeOverTimeframe(hHistory)
+              : {
+                  dollarChange: (priceFor(holding) - holding.costBasis) * holding.shares,
+                  pctChange:
+                    holding.costBasis > 0
+                      ? ((priceFor(holding) - holding.costBasis) / holding.costBasis) * 100
+                      : 0,
+                };
+            const pctOfPortfolio = totalPortfolio > 0 ? (value / totalPortfolio) * 100 : 0;
             return (
               <Link
                 key={holding.ticker}
-                href={`/markets/${security.ticker}`}
+                href={`/markets/${holding.ticker}`}
                 className="flex items-center justify-between gap-3 py-3 hover:bg-surface -mx-2 px-2 rounded-lg transition-colors"
               >
                 <div className="min-w-0">
-                  <p className="text-sm font-semibold text-text-primary">{security.ticker}</p>
-                  <p className="truncate text-xs text-text-muted">{security.name}</p>
+                  <p className="text-sm font-semibold text-text-primary">{holding.ticker}</p>
+                  <p className="truncate text-xs text-text-muted">{holding.name}</p>
                 </div>
                 <div className="flex items-center gap-4 text-right sm:gap-6">
-                  {mounted && (
+                  {mounted && hHistory && (
                     <span className="hidden shrink-0 md:inline">
-                      <Sparkline data={hHistory.map((p) => p.value)} positive={hPct >= 0} idKey={security.ticker} />
+                      <Sparkline data={hHistory.map((p) => p.value)} positive={change.pctChange >= 0} idKey={holding.ticker} />
                     </span>
                   )}
                   <span className="hidden w-12 text-xs text-text-secondary sm:inline">
@@ -174,7 +199,7 @@ export default function DashboardPage() {
                     {formatCurrency(value)}
                   </span>
                   <span className="w-24 shrink-0 text-right">
-                    {mounted && <ChangeBadge dollarChange={hDollar} pctChange={hPct} size="sm" />}
+                    {mounted && <ChangeBadge dollarChange={change.dollarChange} pctChange={change.pctChange} size="sm" />}
                   </span>
                 </div>
               </Link>
@@ -202,10 +227,10 @@ export default function DashboardPage() {
         </ul>
       </Card>
 
-      {CASH_UNINVESTED > 0 && (
+      {portfolio.cash > 0 && (
         <p className="text-center text-xs text-text-muted">
-          {formatCurrency(CASH_UNINVESTED)} sitting uninvested in cash.{" "}
-          <Link href="/finances" className="text-brand hover:underline">
+          {formatCurrency(portfolio.cash)} sitting uninvested in cash.{" "}
+          <Link href="/markets" className="text-brand hover:underline">
             Put it to work
           </Link>
         </p>

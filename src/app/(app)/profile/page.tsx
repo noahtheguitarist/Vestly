@@ -54,6 +54,7 @@ export default function ProfilePage() {
     try {
       localStorage.removeItem("ia-user-profile");
       localStorage.removeItem("ia-financial-intake");
+      localStorage.removeItem("ia-portfolio");
     } catch {
       // ignore
     }

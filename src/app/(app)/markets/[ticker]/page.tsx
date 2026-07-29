@@ -11,6 +11,7 @@ import {
   TrendingDown,
   Loader2,
   ExternalLink,
+  ArrowLeftRight,
 } from "lucide-react";
 import { Card, CardHeader } from "@/components/ui/Card";
 import { ChangeBadge } from "@/components/ui/ChangeBadge";
@@ -22,6 +23,8 @@ import type { NewsItem, Security, Timeframe } from "@/lib/types";
 import { useAnnouncePage } from "@/lib/page-context";
 import { useWatchlist } from "@/lib/watchlist-store";
 import { openChatWithPrompt } from "@/lib/chat-bus";
+import { usePortfolio } from "@/lib/portfolio-store";
+import { TradePanel } from "@/components/trade/TradePanel";
 
 export default function SecurityDetailPage({
   params,
@@ -36,6 +39,8 @@ export default function SecurityDetailPage({
   const [timeframe, setTimeframe] = useState<Timeframe>("1M");
   const [showBenchmark, setShowBenchmark] = useState(false);
   const { isWatched, toggle } = useWatchlist();
+  const { data: portfolio, buy, sell, sharesOwned } = usePortfolio();
+  const [tradeOpen, setTradeOpen] = useState(false);
   const [security, setSecurity] = useState<Security | null | undefined>(mock ?? undefined);
   const [source, setSource] = useState<"live" | "sample">("sample");
   const [news, setNews] = useState<NewsItem[]>([]);
@@ -86,6 +91,7 @@ export default function SecurityDetailPage({
   const watched = isWatched(security.ticker);
   const positive = security.changeDay >= 0;
   const hasNarrative = Boolean(security.description) || security.catalystsUp.length > 0;
+  const owned = sharesOwned(security.ticker);
 
   return (
     <div className="mx-auto max-w-4xl space-y-5">
@@ -128,7 +134,14 @@ export default function SecurityDetailPage({
           </div>
         </div>
 
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
+          <button
+            onClick={() => setTradeOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-full bg-status-good px-4 py-2 text-xs font-semibold text-white hover:opacity-90"
+          >
+            <ArrowLeftRight size={14} />
+            {owned > 0 ? "Buy / Sell" : "Buy"}
+          </button>
           <button
             onClick={() => toggle(security.ticker)}
             className={`inline-flex items-center gap-1.5 rounded-full border px-3.5 py-2 text-xs font-semibold transition-colors ${
@@ -146,13 +159,24 @@ export default function SecurityDetailPage({
                 `Can you explain ${security.ticker} (${security.name}) in plain language, and how it might fit my portfolio given my risk profile?`,
               )
             }
-            className="inline-flex items-center gap-1.5 rounded-full bg-brand px-3.5 py-2 text-xs font-semibold text-white hover:bg-brand-dark"
+            className="inline-flex items-center gap-1.5 rounded-full border border-border-strong px-3.5 py-2 text-xs font-semibold text-text-secondary hover:border-brand hover:text-brand"
           >
             <MessageCircleQuestion size={14} />
-            Ask AI about this
+            Ask AI
           </button>
         </div>
       </div>
+
+      {owned > 0 && (
+        <div className="flex items-center justify-between rounded-xl border border-brand/20 bg-brand/5 px-4 py-2.5 text-sm">
+          <span className="text-text-secondary">
+            You own <span className="font-semibold text-text-primary">{owned.toFixed(4).replace(/\.?0+$/, "")}</span> shares
+          </span>
+          <span className="font-medium text-text-primary tabular-nums">
+            {formatCurrency(owned * security.price)}
+          </span>
+        </div>
+      )}
 
       {/* Chart */}
       <Card>
@@ -316,6 +340,30 @@ export default function SecurityDetailPage({
             ))}
           </ul>
         </Card>
+      )}
+
+      {tradeOpen && (
+        <TradePanel
+          security={{
+            ticker: security.ticker,
+            name: security.name,
+            type: security.type,
+            price: security.price,
+          }}
+          cash={portfolio.cash}
+          sharesOwned={owned}
+          onBuy={(shares) =>
+            buy({
+              ticker: security.ticker,
+              name: security.name,
+              type: security.type,
+              price: security.price,
+              shares,
+            })
+          }
+          onSell={(shares) => sell(security.ticker, security.price, shares)}
+          onClose={() => setTradeOpen(false)}
+        />
       )}
     </div>
   );
