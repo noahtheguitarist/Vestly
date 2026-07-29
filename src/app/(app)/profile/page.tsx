@@ -1,8 +1,8 @@
 "use client";
 
 import { useState } from "react";
-import Link from "next/link";
-import { Download, KeyRound, Link2, ShieldCheck, Trash2 } from "lucide-react";
+import { useRouter } from "next/navigation";
+import { Download, KeyRound, Link2, RotateCcw, ShieldCheck, Trash2 } from "lucide-react";
 import { Card, CardHeader } from "@/components/ui/Card";
 import { RiskSlider } from "@/components/charts/RiskSlider";
 import { useProfile } from "@/lib/profile-store";
@@ -46,8 +46,19 @@ function Toggle({
 
 export default function ProfilePage() {
   useAnnouncePage("Profile");
+  const router = useRouter();
   const { profile, update, loaded } = useProfile();
   const [pendingRisk, setPendingRisk] = useState<number | null>(null);
+
+  function replayOnboarding() {
+    try {
+      localStorage.removeItem("ia-user-profile");
+      localStorage.removeItem("ia-financial-intake");
+    } catch {
+      // ignore
+    }
+    router.push("/onboarding");
+  }
 
   if (!loaded) return null;
 
@@ -201,12 +212,18 @@ export default function ProfilePage() {
         </div>
       </Card>
 
-      <p className="text-center text-xs text-text-muted">
-        Want to revisit the intro walkthrough?{" "}
-        <Link href="/onboarding" className="text-brand hover:underline">
-          Restart onboarding
-        </Link>
-      </p>
+      <Card>
+        <CardHeader
+          title="Onboarding"
+          subtitle="Replay the welcome walkthrough from a clean slate — useful for a fresh look or a demo."
+        />
+        <button
+          onClick={replayOnboarding}
+          className="flex w-full items-center gap-2 rounded-xl border border-border-strong p-3.5 text-left text-sm font-medium text-text-primary hover:bg-surface"
+        >
+          <RotateCcw size={16} className="text-text-muted" /> Replay onboarding
+        </button>
+      </Card>
     </div>
   );
 }
