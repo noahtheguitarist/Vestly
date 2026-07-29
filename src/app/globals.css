@@ -2,32 +2,37 @@
 
 :root {
   color-scheme: light;
-  --background: #f9f9f7;
-  --surface: #fcfcfb;
+  --background: #f8f7f4;
+  --surface: #fdfcfa;
   --surface-raised: #ffffff;
-  --text-primary: #0b0b0b;
-  --text-secondary: #52514e;
-  --text-muted: #898781;
-  --border: rgba(11, 11, 11, 0.1);
-  --border-strong: #e1e0d9;
+  --text-primary: #12110f;
+  --text-secondary: #55524c;
+  --text-muted: #8a877f;
+  --border: rgba(18, 17, 15, 0.1);
+  --border-strong: #e4e1d8;
 
-  --brand: #2a78d6;
-  --brand-dark: #184f95;
+  /* Signature trio: blue (trust/brand), green (growth), amber (money/highlight) */
+  --brand: #1f6fd0;
+  --brand-dark: #17538f;
+  --accent-amber: #c8891f;
+  --accent-amber-soft: #f4e7cd;
+  --accent-green: #1a8f4c;
+  --accent-green-soft: #d8ecdd;
 
-  --status-good: #0ca30c;
-  --status-good-text: #006300;
-  --status-warning: #fab219;
-  --status-serious: #ec835a;
-  --status-critical: #d03b3b;
+  --status-good: #1a8f4c;
+  --status-good-text: #12703c;
+  --status-warning: #d9971f;
+  --status-serious: #e07a4e;
+  --status-critical: #cf3b3b;
 
-  --series-1: #2a78d6; /* blue */
-  --series-2: #008300; /* green */
-  --series-3: #e87ba4; /* magenta */
-  --series-4: #eda100; /* yellow */
-  --series-5: #1baf7a; /* aqua */
-  --series-6: #eb6834; /* orange */
-  --series-7: #4a3aa7; /* violet */
-  --series-8: #e34948; /* red */
+  --series-1: #1f6fd0; /* blue   — stocks */
+  --series-2: #c8891f; /* amber  — funds/ETFs */
+  --series-3: #1a8f4c; /* green  — bonds */
+  --series-4: #a7a49b; /* gray   — cash */
+  --series-5: #2bab88; /* aqua */
+  --series-6: #e2733f; /* orange */
+  --series-7: #6a5ad0; /* violet */
+  --series-8: #d64a4a; /* red */
 }
 
 @theme inline {
@@ -41,73 +46,86 @@
   --color-border-strong: var(--border-strong);
   --color-brand: var(--brand);
   --color-brand-dark: var(--brand-dark);
+  --color-accent-amber: var(--accent-amber);
+  --color-accent-amber-soft: var(--accent-amber-soft);
+  --color-accent-green: var(--accent-green);
+  --color-accent-green-soft: var(--accent-green-soft);
   --color-status-good: var(--status-good);
   --color-status-warning: var(--status-warning);
   --color-status-serious: var(--status-serious);
   --color-status-critical: var(--status-critical);
   --font-sans: var(--font-geist-sans);
   --font-mono: var(--font-geist-mono);
+  --font-serif: var(--font-eb-garamond);
 }
 
 @media (prefers-color-scheme: dark) {
   :root:where(:not([data-theme="light"])) {
     color-scheme: dark;
-    --background: #0d0d0d;
-    --surface: #1a1a19;
-    --surface-raised: #212120;
-    --text-primary: #ffffff;
-    --text-secondary: #c3c2b7;
-    --text-muted: #898781;
+    --background: #0c0c0d;
+    --surface: #171818;
+    --surface-raised: #1f2021;
+    --text-primary: #f5f4f0;
+    --text-secondary: #c2c0b8;
+    --text-muted: #8d8a82;
     --border: rgba(255, 255, 255, 0.1);
-    --border-strong: #2c2c2a;
+    --border-strong: #2c2c2c;
 
-    --brand: #3987e5;
-    --brand-dark: #86b6ef;
+    --brand: #4a97ec;
+    --brand-dark: #8fbdf3;
+    --accent-amber: #e0a53c;
+    --accent-amber-soft: #3a2f18;
+    --accent-green: #3fb972;
+    --accent-green-soft: #16301f;
 
-    --status-good: #0ca30c;
-    --status-good-text: #0ca30c;
-    --status-warning: #fab219;
-    --status-serious: #ec835a;
+    --status-good: #3fb972;
+    --status-good-text: #52c983;
+    --status-warning: #e0a53c;
+    --status-serious: #e58b5e;
     --status-critical: #e66767;
 
-    --series-1: #3987e5;
-    --series-2: #008300;
-    --series-3: #d55181;
-    --series-4: #c98500;
-    --series-5: #199e70;
-    --series-6: #d95926;
-    --series-7: #9085e9;
+    --series-1: #4a97ec;
+    --series-2: #e0a53c;
+    --series-3: #3fb972;
+    --series-4: #8d8a82;
+    --series-5: #2bbf94;
+    --series-6: #e2733f;
+    --series-7: #9a8bf0;
     --series-8: #e66767;
   }
 }
 
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --background: #0d0d0d;
-  --surface: #1a1a19;
-  --surface-raised: #212120;
-  --text-primary: #ffffff;
-  --text-secondary: #c3c2b7;
-  --text-muted: #898781;
+  --background: #0c0c0d;
+  --surface: #171818;
+  --surface-raised: #1f2021;
+  --text-primary: #f5f4f0;
+  --text-secondary: #c2c0b8;
+  --text-muted: #8d8a82;
   --border: rgba(255, 255, 255, 0.1);
-  --border-strong: #2c2c2a;
+  --border-strong: #2c2c2c;
 
-  --brand: #3987e5;
-  --brand-dark: #86b6ef;
+  --brand: #4a97ec;
+  --brand-dark: #8fbdf3;
+  --accent-amber: #e0a53c;
+  --accent-amber-soft: #3a2f18;
+  --accent-green: #3fb972;
+  --accent-green-soft: #16301f;
 
-  --status-good: #0ca30c;
-  --status-good-text: #0ca30c;
-  --status-warning: #fab219;
-  --status-serious: #ec835a;
+  --status-good: #3fb972;
+  --status-good-text: #52c983;
+  --status-warning: #e0a53c;
+  --status-serious: #e58b5e;
   --status-critical: #e66767;
 
-  --series-1: #3987e5;
-  --series-2: #008300;
-  --series-3: #d55181;
-  --series-4: #c98500;
-  --series-5: #199e70;
-  --series-6: #d95926;
-  --series-7: #9085e9;
+  --series-1: #4a97ec;
+  --series-2: #e0a53c;
+  --series-3: #3fb972;
+  --series-4: #8d8a82;
+  --series-5: #2bbf94;
+  --series-6: #e2733f;
+  --series-7: #9a8bf0;
   --series-8: #e66767;
 }
 
@@ -116,9 +134,22 @@
 }
 
 body {
-  background: var(--background);
+  background:
+    radial-gradient(1100px 620px at 100% -8%, color-mix(in oklab, var(--brand) 10%, transparent), transparent 62%),
+    radial-gradient(900px 520px at -8% 8%, color-mix(in oklab, var(--accent-amber) 8%, transparent), transparent 60%),
+    radial-gradient(1000px 560px at 50% 118%, color-mix(in oklab, var(--accent-green) 8%, transparent), transparent 62%),
+    var(--background);
+  background-attachment: fixed;
   color: var(--text-primary);
   font-family: var(--font-sans), system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+/* Big financial numbers: fancy serif, tabular so digits line up */
+.stat-num {
+  font-family: var(--font-serif), Georgia, "Times New Roman", serif;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.01em;
+  font-feature-settings: "lnum" 1, "tnum" 1;
 }
 
 ::-webkit-scrollbar {

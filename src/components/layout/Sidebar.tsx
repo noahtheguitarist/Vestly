@@ -13,9 +13,9 @@ export function Sidebar() {
     <aside className="hidden md:flex md:w-60 md:flex-col md:border-r md:border-border md:bg-surface md:h-screen md:sticky md:top-0">
       <div className="flex items-center gap-2 px-5 py-5">
         <div className="h-8 w-8 rounded-lg bg-brand flex items-center justify-center text-white font-bold text-sm">
-          IA
+          V
         </div>
-        <span className="font-semibold text-text-primary">Sable</span>
+        <span className="font-semibold text-text-primary text-lg tracking-tight">Vestly</span>
       </div>
 
       <nav className="flex-1 px-3 space-y-0.5">

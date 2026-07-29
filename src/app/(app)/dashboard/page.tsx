@@ -9,6 +9,7 @@ import { PerformanceChart } from "@/components/charts/PerformanceChart";
 import { TimeframeToggle } from "@/components/charts/TimeframeToggle";
 import { AllocationDonut } from "@/components/charts/AllocationDonut";
 import { RiskSlider } from "@/components/charts/RiskSlider";
+import { Sparkline } from "@/components/charts/Sparkline";
 import {
   ACTIVITY_FEED,
   CASH_UNINVESTED,
@@ -41,13 +42,19 @@ export default function DashboardPage() {
   const holdings = topHoldings(5);
   const { amount: safeAmount, reasons } = safeToInvest(FINANCIAL_INTAKE);
 
+  // KPI tiles — three timeframe returns + cash on hand
+  const dayChange = changeOverTimeframe(portfolioHistory("1D"));
+  const yearChange = changeOverTimeframe(portfolioHistory("1Y"));
+  const allChange = changeOverTimeframe(portfolioHistory("ALL"));
+  const investedValue = PORTFOLIO_TOTAL_VALUE - CASH_UNINVESTED;
+
   return (
     <div className="mx-auto max-w-6xl space-y-5">
       {/* Portfolio value header */}
       <div>
         <p className="text-sm text-text-muted">Total portfolio value</p>
         <div className="mt-1 flex flex-wrap items-baseline gap-3">
-          <h1 className="text-3xl font-semibold tracking-tight text-text-primary md:text-4xl">
+          <h1 className="stat-num text-4xl font-medium tracking-tight text-text-primary md:text-5xl">
             {formatCurrency(PORTFOLIO_TOTAL_VALUE, { maxFractionDigits: 2 })}
           </h1>
           {mounted && <ChangeBadge dollarChange={dollarChange} pctChange={pctChange} />}
@@ -55,6 +62,14 @@ export default function DashboardPage() {
             {timeframe === "1D" ? "today" : timeframe === "ALL" ? "all-time" : `past ${timeframeWord(timeframe)}`}
           </span>
         </div>
+      </div>
+
+      {/* KPI tiles */}
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <StatTile label="Today" value={formatCurrency(dayChange.dollarChange)} pct={dayChange.pctChange} mounted={mounted} />
+        <StatTile label="Past year" value={formatCurrency(yearChange.dollarChange)} pct={yearChange.pctChange} mounted={mounted} />
+        <StatTile label="All-time" value={formatCurrency(allChange.dollarChange)} pct={allChange.pctChange} mounted={mounted} />
+        <StatTile label="Cash on hand" value={formatCurrency(CASH_UNINVESTED)} accent="amber" caption={`${formatCurrency(investedValue)} invested`} />
       </div>
 
       {/* Performance graph */}
@@ -92,19 +107,19 @@ export default function DashboardPage() {
 
       <div className="grid gap-5 lg:grid-cols-3">
         {/* Safe-to-invest callout */}
-        <Card className="lg:col-span-1 bg-brand/5 border-brand/20">
-          <p className="text-xs font-medium uppercase tracking-wide text-brand">Safe to invest</p>
-          <p className="mt-1 text-2xl font-semibold text-text-primary">{formatCurrency(safeAmount)}</p>
+        <Card className="lg:col-span-1 bg-accent-amber-soft/50 border-accent-amber/30">
+          <p className="text-xs font-medium uppercase tracking-wide text-accent-amber">Safe to invest this month</p>
+          <p className="stat-num mt-1 text-3xl font-medium text-text-primary">{formatCurrency(safeAmount)}</p>
           <p className="mt-1 text-xs text-text-secondary">
             {reasons.length > 0
               ? reasons[0]
-              : "This month's available cash after expenses, savings, and your emergency fund."}
+              : "After your bills and a fully-funded emergency cushion, this is what's actually free — not a target, just what's left over."}
           </p>
           <Link
             href="/finances"
-            className="mt-3 inline-flex items-center gap-1 rounded-full bg-brand px-4 py-2 text-xs font-semibold text-white hover:bg-brand-dark"
+            className="mt-3 inline-flex items-center gap-1 rounded-full bg-accent-amber px-4 py-2 text-xs font-semibold text-white hover:opacity-90"
           >
-            Invest this <ChevronRight size={14} />
+            Put this to work <ChevronRight size={14} />
           </Link>
         </Card>
 
@@ -146,14 +161,19 @@ export default function DashboardPage() {
                   <p className="text-sm font-semibold text-text-primary">{security.ticker}</p>
                   <p className="truncate text-xs text-text-muted">{security.name}</p>
                 </div>
-                <div className="flex items-center gap-6 text-right">
-                  <span className="hidden text-xs text-text-secondary sm:inline">
+                <div className="flex items-center gap-4 text-right sm:gap-6">
+                  {mounted && (
+                    <span className="hidden shrink-0 md:inline">
+                      <Sparkline data={hHistory.map((p) => p.value)} positive={hPct >= 0} idKey={security.ticker} />
+                    </span>
+                  )}
+                  <span className="hidden w-12 text-xs text-text-secondary sm:inline">
                     {pctOfPortfolio.toFixed(1)}%
                   </span>
-                  <span className="text-sm font-medium text-text-primary">
+                  <span className="w-24 text-sm font-medium text-text-primary tabular-nums">
                     {formatCurrency(value)}
                   </span>
-                  <span className="w-28 shrink-0 text-right">
+                  <span className="w-24 shrink-0 text-right">
                     {mounted && <ChangeBadge dollarChange={hDollar} pctChange={hPct} size="sm" />}
                   </span>
                 </div>
@@ -191,6 +211,44 @@ export default function DashboardPage() {
         </p>
       )}
     </div>
+  );
+}
+
+function StatTile({
+  label,
+  value,
+  pct,
+  caption,
+  accent,
+  mounted = true,
+}: {
+  label: string;
+  value: string;
+  pct?: number;
+  caption?: string;
+  accent?: "amber";
+  mounted?: boolean;
+}) {
+  const up = (pct ?? 0) >= 0;
+  const pctColor = pct === undefined ? "" : up ? "text-status-good" : "text-status-critical";
+  return (
+    <Card padded={false} className="p-3.5">
+      <p className="text-[11px] font-medium uppercase tracking-wide text-text-muted">{label}</p>
+      <p
+        className={`stat-num mt-1 text-xl font-medium ${
+          accent === "amber" ? "text-accent-amber" : "text-text-primary"
+        }`}
+      >
+        {value}
+      </p>
+      {pct !== undefined ? (
+        <p className={`mt-0.5 text-xs font-medium tabular-nums ${mounted ? pctColor : "text-text-muted"}`}>
+          {mounted ? `${up ? "▲" : "▼"} ${Math.abs(pct).toFixed(2)}%` : "—"}
+        </p>
+      ) : (
+        <p className="mt-0.5 text-xs text-text-muted">{caption}</p>
+      )}
+    </Card>
   );
 }
 

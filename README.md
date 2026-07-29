@@ -1,8 +1,8 @@
-# Sable — Investing Assistant (prototype)
+# Vestly — Investing Assistant (prototype)
 
-A personal investing assistant that helps people figure out how much they can safely invest and
-where to put it, with clear reasoning behind every suggestion. This is a working prototype built
-with realistic mock data — no real brokerage or market-data integration yet.
+Vestly tells you how much is safe to invest and where to put it, with clear reasoning behind every
+suggestion. This is a working prototype built with realistic mock data, with a market-data layer
+that upgrades to real prices when an API key is provided.
 
 ## Getting started
 

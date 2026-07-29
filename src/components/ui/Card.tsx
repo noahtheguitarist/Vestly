@@ -11,7 +11,7 @@ export function Card({
 }) {
   return (
     <div
-      className={`rounded-2xl border border-border bg-surface-raised ${padded ? "p-4 md:p-5" : ""} ${className}`}
+      className={`rounded-2xl border border-border bg-surface-raised shadow-[0_1px_2px_rgba(16,17,15,0.04),0_12px_32px_-20px_rgba(16,17,15,0.35)] ${padded ? "p-4 md:p-5" : ""} ${className}`}
     >
       {children}
     </div>

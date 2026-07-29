@@ -59,7 +59,7 @@ export default function SecurityDetailPage({
           </div>
           <p className="text-sm text-text-secondary">{security.name}</p>
           <div className="mt-2 flex items-baseline gap-2">
-            <span className="text-2xl font-semibold text-text-primary">
+            <span className="stat-num text-3xl font-medium text-text-primary">
               {formatCurrency(security.price, { maxFractionDigits: 2 })}
             </span>
             <ChangeBadge dollarChange={security.changeDay} pctChange={security.changeDayPct} />
