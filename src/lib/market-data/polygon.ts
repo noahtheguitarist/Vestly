@@ -176,6 +176,19 @@ export async function pgDailyHistory(ticker: string, years = 3): Promise<PricePo
   return normalizeWithBenchmark(bars, spy);
 }
 
+/** Derive a quote (price + last daily move) from a history series — used when the
+ *  real-time snapshot endpoint isn't available on the current Polygon plan. */
+export function quoteFromHistory(
+  history: PricePoint[] | null,
+): { price: number; changeDay: number; changeDayPct: number } | null {
+  if (!history || history.length === 0) return null;
+  const last = history[history.length - 1].value;
+  const prev = history.length > 1 ? history[history.length - 2].value : last;
+  const changeDay = last - prev;
+  const changeDayPct = prev ? (changeDay / prev) * 100 : 0;
+  return { price: last, changeDay, changeDayPct };
+}
+
 function normalizeWithBenchmark(
   bars: Array<{ t: number; c: number }>,
   spy: Array<{ t: number; c: number }> | null,
@@ -245,8 +258,11 @@ export async function pgBuildSecurity(ticker: string): Promise<Security | null> 
   ]);
   if (!quote && !history) return null;
 
-  const price = quote?.price ?? history?.[history.length - 1]?.value ?? 0;
+  const derived = quoteFromHistory(history);
+  const price = quote?.price ?? derived?.price ?? 0;
   if (!price) return null;
+  const changeDay = quote?.changeDay ?? derived?.changeDay ?? 0;
+  const changeDayPct = quote?.changeDayPct ?? derived?.changeDayPct ?? 0;
 
   const yearSlice = history?.slice(-252) ?? [];
   const values = yearSlice.map((p) => p.value);
@@ -258,8 +274,8 @@ export async function pgBuildSecurity(ticker: string): Promise<Security | null> 
     name: details?.name ?? ticker.toUpperCase(),
     type: details?.type ?? "stock",
     price,
-    changeDay: quote?.changeDay ?? 0,
-    changeDayPct: quote?.changeDayPct ?? 0,
+    changeDay,
+    changeDayPct,
     description: details?.description ?? "",
     thesis: "",
     catalystsUp: [],

@@ -16,6 +16,7 @@ import {
   pgDailyHistory,
   pgBuildSecurity,
   pgNews,
+  quoteFromHistory,
 } from "./polygon";
 
 export type DataSource = "live" | "sample";
@@ -105,7 +106,9 @@ export async function resolveSecurity(
       // Curated sample tickers keep their AI narrative but get live numbers layered on.
       const [quote, history] = await Promise.all([pgQuote(ticker), pgDailyHistory(ticker, 3)]);
       if (quote || history) {
-        return { source: "live", security: mergeLive(mock, quote, history) };
+        // Fall back to history-derived price/change when the real-time snapshot is gated.
+        const effQuote = quote ?? quoteFromHistory(history);
+        return { source: "live", security: mergeLive(mock, effQuote, history) };
       }
       return { source: "sample", security: mock };
     }
