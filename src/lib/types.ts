@@ -101,6 +101,7 @@ export interface NewsItem {
   summary: string;
   date: string;
   source: string;
+  url?: string; // present for live (Polygon) news; absent for sample data
 }
 
 export interface UserProfile {

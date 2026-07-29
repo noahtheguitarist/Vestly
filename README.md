@@ -27,6 +27,23 @@ cp .env.local.example .env.local
 Without a key, the rest of the app works normally — the chat widget just shows a friendly
 "not connected yet" message instead of erroring out.
 
+### Enabling live market data (Polygon.io)
+
+Markets search, quotes, price charts, and news can pull real US market data from
+[Polygon.io](https://polygon.io/dashboard/api-keys). To enable it, add your key to `.env.local`:
+
+```bash
+POLYGON_API_KEY=your_key_here
+```
+
+Then restart the dev server. With the key set, the Markets page searches Polygon's full US
+stock/ETF universe and shows a green **"Live data"** badge; curated sample tickers keep their
+plain-language write-ups but get live prices layered on. Without a key, everything falls back to
+the built-in sample data automatically (a grey **"Sample data"** badge), so nothing breaks.
+
+The key is read only on the server (`src/lib/market-data/*` is guarded with `server-only` and used
+exclusively by the `/api/market/*` routes), so it never reaches the browser.
+
 ## What's here
 
 - **Dashboard** — portfolio value, performance chart (with benchmark overlay), safe-to-invest

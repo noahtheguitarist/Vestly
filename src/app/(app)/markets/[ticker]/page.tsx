@@ -1,22 +1,24 @@
 "use client";
 
-import { use, useState } from "react";
+import { use, useEffect, useState } from "react";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { Star, MessageCircleQuestion, ArrowLeft, TrendingUp, TrendingDown } from "lucide-react";
+import {
+  Star,
+  MessageCircleQuestion,
+  ArrowLeft,
+  TrendingUp,
+  TrendingDown,
+  Loader2,
+  ExternalLink,
+} from "lucide-react";
 import { Card, CardHeader } from "@/components/ui/Card";
 import { ChangeBadge } from "@/components/ui/ChangeBadge";
 import { PerformanceChart } from "@/components/charts/PerformanceChart";
 import { TimeframeToggle } from "@/components/charts/TimeframeToggle";
-import {
-  getSecurity,
-  historyForTimeframe,
-  HOLDINGS,
-  changeOverTimeframe,
-  NEWS,
-} from "@/lib/mock-data";
+import { getSecurity, historyForTimeframe, HOLDINGS, changeOverTimeframe } from "@/lib/mock-data";
 import { formatCompactNumber, formatCurrency, formatDate, formatPct } from "@/lib/format";
-import type { Timeframe } from "@/lib/types";
+import type { NewsItem, Security, Timeframe } from "@/lib/types";
 import { useAnnouncePage } from "@/lib/page-context";
 import { useWatchlist } from "@/lib/watchlist-store";
 import { openChatWithPrompt } from "@/lib/chat-bus";
@@ -27,26 +29,81 @@ export default function SecurityDetailPage({
   params: Promise<{ ticker: string }>;
 }) {
   const { ticker } = use(params);
-  const security = getSecurity(ticker);
-  if (!security) notFound();
+  const upper = ticker.toUpperCase();
+  const mock = getSecurity(ticker);
 
-  useAnnouncePage("Markets", security.ticker);
+  useAnnouncePage("Markets", upper);
   const [timeframe, setTimeframe] = useState<Timeframe>("1M");
   const [showBenchmark, setShowBenchmark] = useState(false);
   const { isWatched, toggle } = useWatchlist();
+  const [security, setSecurity] = useState<Security | null | undefined>(mock ?? undefined);
+  const [source, setSource] = useState<"live" | "sample">("sample");
+  const [news, setNews] = useState<NewsItem[]>([]);
+
+  // Resolve the security (mock tickers get live numbers overlaid; unknown tickers come fully from Polygon).
+  useEffect(() => {
+    let cancelled = false;
+    fetch(`/api/market/security?ticker=${encodeURIComponent(upper)}`)
+      .then(async (r) => {
+        if (r.ok) {
+          const data = await r.json();
+          if (!cancelled) {
+            setSecurity(data.security);
+            setSource(data.source);
+          }
+        } else if (r.status === 404 && !mock) {
+          if (!cancelled) setSecurity(null);
+        }
+      })
+      .catch(() => {
+        /* keep mock or loading state */
+      });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [upper]);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch(`/api/market/news?ticker=${encodeURIComponent(upper)}`)
+      .then((r) => r.json())
+      .then((d) => {
+        if (!cancelled) setNews(d.news ?? []);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [upper]);
+
+  if (security === null) notFound();
+  if (security === undefined) return <DetailSkeleton ticker={upper} />;
 
   const history = historyForTimeframe(security.history, timeframe, security.ticker);
-  const { dollarChange, pctChange } = changeOverTimeframe(history);
+  const { pctChange } = changeOverTimeframe(history);
   const holding = HOLDINGS.find((h) => h.ticker === security.ticker);
-  const news = NEWS.filter((n) => n.ticker === security.ticker);
   const watched = isWatched(security.ticker);
   const positive = security.changeDay >= 0;
+  const hasNarrative = Boolean(security.description) || security.catalystsUp.length > 0;
 
   return (
     <div className="mx-auto max-w-4xl space-y-5">
-      <Link href="/markets" className="inline-flex items-center gap-1 text-xs text-text-muted hover:text-text-primary">
-        <ArrowLeft size={14} /> Markets
-      </Link>
+      <div className="flex items-center justify-between">
+        <Link href="/markets" className="inline-flex items-center gap-1 text-xs text-text-muted hover:text-text-primary">
+          <ArrowLeft size={14} /> Markets
+        </Link>
+        <span
+          className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium ${
+            source === "live"
+              ? "border-status-good/30 bg-status-good/10 text-status-good"
+              : "border-border-strong bg-surface text-text-muted"
+          }`}
+        >
+          <span className={`h-1.5 w-1.5 rounded-full ${source === "live" ? "bg-status-good" : "bg-text-muted"}`} />
+          {source === "live" ? "Live data" : "Sample data"}
+        </span>
+      </div>
 
       {/* Header */}
       <div className="flex flex-wrap items-start justify-between gap-4">
@@ -121,8 +178,14 @@ export default function SecurityDetailPage({
           benchmarkLabel={security.benchmark}
         />
         <div className="mt-2 text-xs text-text-muted">
-          {formatPct(pctChange, { showSign: true })} over this range · historically averaged{" "}
-          {formatPct(security.historicalAnnualReturnPct, { showSign: true, digits: 1 })}/yr
+          {formatPct(pctChange, { showSign: true })} over this range
+          {security.historicalAnnualReturnPct !== 0 && (
+            <>
+              {" "}
+              · historically averaged{" "}
+              {formatPct(security.historicalAnnualReturnPct, { showSign: true, digits: 1 })}/yr
+            </>
+          )}
         </div>
       </Card>
 
@@ -136,18 +199,20 @@ export default function SecurityDetailPage({
               <Stat label="Coupon" value={formatPct(security.couponPct ?? 0, { digits: 2 })} />
               <Stat label="Maturity" value={security.maturityDate ?? "—"} />
               <Stat label="Credit rating" value={security.creditRating ?? "—"} />
-              <Stat label="52-wk range" value={`${formatCurrency(security.week52Low ?? 0, { maxFractionDigits: 2 })} – ${formatCurrency(security.week52High ?? 0, { maxFractionDigits: 2 })}`} />
+              <Stat label="52-wk range" value={rangeText(security)} />
             </>
           ) : (
             <>
-              {security.marketCap && <Stat label="Market cap" value={formatCompactNumber(security.marketCap)} />}
-              {security.peRatio && <Stat label="P/E ratio" value={security.peRatio.toFixed(1)} />}
+              {security.marketCap ? <Stat label="Market cap" value={formatCompactNumber(security.marketCap)} /> : null}
+              {security.peRatio ? <Stat label="P/E ratio" value={security.peRatio.toFixed(1)} /> : null}
               {security.expenseRatioPct !== undefined && (
                 <Stat label="Expense ratio" value={formatPct(security.expenseRatioPct, { digits: 2 })} />
               )}
-              <Stat label="Dividend yield" value={formatPct(security.dividendYieldPct ?? 0, { digits: 2 })} />
-              <Stat label="52-wk range" value={`${formatCurrency(security.week52Low ?? 0, { maxFractionDigits: 2 })} – ${formatCurrency(security.week52High ?? 0, { maxFractionDigits: 2 })}`} />
-              {security.volume && <Stat label="Volume" value={formatCompactNumber(security.volume)} />}
+              {security.dividendYieldPct !== undefined && (
+                <Stat label="Dividend yield" value={formatPct(security.dividendYieldPct, { digits: 2 })} />
+              )}
+              <Stat label="52-wk range" value={rangeText(security)} />
+              {security.volume ? <Stat label="Volume" value={formatCompactNumber(security.volume)} /> : null}
             </>
           )}
         </dl>
@@ -156,38 +221,51 @@ export default function SecurityDetailPage({
       {/* AI summary module */}
       <Card>
         <CardHeader title="What is this, and why does it matter" subtitle="Plain-language summary" />
-        <p className="text-sm text-text-secondary leading-relaxed">{security.description}</p>
+        {hasNarrative ? (
+          <>
+            {security.description && (
+              <p className="text-sm text-text-secondary leading-relaxed">{security.description}</p>
+            )}
+            {(security.catalystsUp.length > 0 || security.catalystsDown.length > 0) && (
+              <div className="mt-4 grid gap-4 sm:grid-cols-2">
+                <div>
+                  <p className="mb-1.5 text-xs font-semibold uppercase tracking-wide text-status-good">
+                    What could make it go up
+                  </p>
+                  <ul className="space-y-1 text-sm text-text-secondary">
+                    {security.catalystsUp.map((c) => (
+                      <li key={c} className="flex gap-1.5">
+                        <span className="text-status-good">+</span>
+                        {c}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+                <div>
+                  <p className="mb-1.5 text-xs font-semibold uppercase tracking-wide text-status-critical">
+                    What could make it go down
+                  </p>
+                  <ul className="space-y-1 text-sm text-text-secondary">
+                    {security.catalystsDown.map((c) => (
+                      <li key={c} className="flex gap-1.5">
+                        <span className="text-status-critical">−</span>
+                        {c}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              </div>
+            )}
+          </>
+        ) : (
+          <p className="text-sm text-text-secondary leading-relaxed">
+            Vestly hasn&apos;t written a full breakdown for {security.ticker} yet — ask the assistant
+            for a plain-language explanation of what it is, how it&apos;s performed, and what could move
+            it up or down.
+          </p>
+        )}
 
-        <div className="mt-4 grid gap-4 sm:grid-cols-2">
-          <div>
-            <p className="mb-1.5 text-xs font-semibold uppercase tracking-wide text-status-good">
-              What could make it go up
-            </p>
-            <ul className="space-y-1 text-sm text-text-secondary">
-              {security.catalystsUp.map((c) => (
-                <li key={c} className="flex gap-1.5">
-                  <span className="text-status-good">+</span>
-                  {c}
-                </li>
-              ))}
-            </ul>
-          </div>
-          <div>
-            <p className="mb-1.5 text-xs font-semibold uppercase tracking-wide text-status-critical">
-              What could make it go down
-            </p>
-            <ul className="space-y-1 text-sm text-text-secondary">
-              {security.catalystsDown.map((c) => (
-                <li key={c} className="flex gap-1.5">
-                  <span className="text-status-critical">−</span>
-                  {c}
-                </li>
-              ))}
-            </ul>
-          </div>
-        </div>
-
-        {holding && (
+        {holding ? (
           <div className="mt-5 rounded-xl border border-brand/20 bg-brand/5 p-3.5">
             <p className="text-xs font-semibold text-brand">Why it&apos;s in your portfolio</p>
             <p className="mt-1 text-sm text-text-secondary">{holding.whyRecommended}</p>
@@ -196,21 +274,17 @@ export default function SecurityDetailPage({
               {formatDate(holding.addedAt, { month: "short", day: "numeric", year: "numeric" })}
             </p>
           </div>
-        )}
-
-        {!holding && (
-          <Link
-            href="#"
-            onClick={(e) => {
-              e.preventDefault();
+        ) : (
+          <button
+            onClick={() =>
               openChatWithPrompt(
                 `Would ${security.ticker} (${security.name}) be a good fit for my portfolio, and if so at what allocation? Please walk through your reasoning.`,
-              );
-            }}
+              )
+            }
             className="mt-5 inline-flex items-center gap-1.5 rounded-full border border-border-strong px-4 py-2 text-xs font-semibold text-text-secondary hover:border-brand hover:text-brand"
           >
             Get a recommendation for how this fits my portfolio
-          </Link>
+          </button>
         )}
       </Card>
 
@@ -221,8 +295,20 @@ export default function SecurityDetailPage({
           <ul className="space-y-4">
             {news.map((n) => (
               <li key={n.id}>
-                <p className="text-sm font-medium text-text-primary">{n.headline}</p>
-                <p className="text-xs text-text-secondary">{n.summary}</p>
+                {n.url ? (
+                  <a
+                    href={n.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="group inline-flex items-start gap-1 text-sm font-medium text-text-primary hover:text-brand"
+                  >
+                    {n.headline}
+                    <ExternalLink size={12} className="mt-0.5 shrink-0 opacity-0 group-hover:opacity-100" />
+                  </a>
+                ) : (
+                  <p className="text-sm font-medium text-text-primary">{n.headline}</p>
+                )}
+                {n.summary && <p className="text-xs text-text-secondary">{n.summary}</p>}
                 <p className="mt-0.5 text-[11px] text-text-muted">
                   {n.source} · {formatDate(n.date, { month: "short", day: "numeric" })}
                 </p>
@@ -231,6 +317,31 @@ export default function SecurityDetailPage({
           </ul>
         </Card>
       )}
+    </div>
+  );
+}
+
+function rangeText(security: Security): string {
+  if (security.week52Low === undefined || security.week52High === undefined) return "—";
+  return `${formatCurrency(security.week52Low, { maxFractionDigits: 2 })} – ${formatCurrency(
+    security.week52High,
+    { maxFractionDigits: 2 },
+  )}`;
+}
+
+function DetailSkeleton({ ticker }: { ticker: string }) {
+  return (
+    <div className="mx-auto max-w-4xl space-y-5">
+      <Link href="/markets" className="inline-flex items-center gap-1 text-xs text-text-muted hover:text-text-primary">
+        <ArrowLeft size={14} /> Markets
+      </Link>
+      <div className="flex items-center gap-2 text-text-muted">
+        <Loader2 size={18} className="animate-spin" />
+        <span className="text-sm">Loading {ticker}…</span>
+      </div>
+      <Card>
+        <div className="h-[260px] animate-pulse rounded-lg bg-surface" />
+      </Card>
     </div>
   );
 }

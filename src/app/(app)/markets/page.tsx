@@ -1,8 +1,8 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { Search } from "lucide-react";
+import { Search, Loader2 } from "lucide-react";
 import { Card } from "@/components/ui/Card";
 import { ChangeBadge } from "@/components/ui/ChangeBadge";
 import { SECURITIES } from "@/lib/mock-data";
@@ -17,34 +17,92 @@ const TABS: { key: Tab; label: string }[] = [
   { key: "bond", label: "Bonds" },
 ];
 
+interface SearchResult {
+  ticker: string;
+  name: string;
+  type: SecurityType;
+  price?: number;
+  changeDay?: number;
+  changeDayPct?: number;
+  marketCap?: number;
+  yieldPct?: number;
+}
+
 export default function MarketsPage() {
   useAnnouncePage("Markets");
   const [tab, setTab] = useState<Tab>("stock");
   const [query, setQuery] = useState("");
+  const [results, setResults] = useState<SearchResult[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [source, setSource] = useState<"live" | "sample">("sample");
+  const debounce = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const filtered = useMemo(() => {
-    const byType = SECURITIES.filter((s) => s.type === tab);
-    if (!query.trim()) return byType;
-    const q = query.toLowerCase();
-    return byType.filter(
-      (s) => s.ticker.toLowerCase().includes(q) || s.name.toLowerCase().includes(q),
-    );
-  }, [tab, query]);
+  // One-time data-source check for the badge.
+  useEffect(() => {
+    fetch("/api/market/status")
+      .then((r) => r.json())
+      .then((d) => setSource(d.source === "live" ? "live" : "sample"))
+      .catch(() => setSource("sample"));
+  }, []);
 
+  // Debounced search against the live/sample API.
+  useEffect(() => {
+    if (!query.trim()) {
+      setResults([]);
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    if (debounce.current) clearTimeout(debounce.current);
+    debounce.current = setTimeout(async () => {
+      try {
+        const res = await fetch(
+          `/api/market/search?q=${encodeURIComponent(query)}&type=${tab}`,
+        );
+        const data = await res.json();
+        setResults(data.results ?? []);
+        if (data.source) setSource(data.source);
+      } catch {
+        setResults([]);
+      } finally {
+        setLoading(false);
+      }
+    }, 300);
+    return () => {
+      if (debounce.current) clearTimeout(debounce.current);
+    };
+  }, [query, tab]);
+
+  // Landing state (no query) shows curated trending names for the active tab.
   const trending = useMemo(
     () =>
-      [...filtered].sort((a, b) => Math.abs(b.changeDayPct) - Math.abs(a.changeDayPct)).slice(0, 8),
-    [filtered],
+      SECURITIES.filter((s) => s.type === tab)
+        .map((s) => ({
+          ticker: s.ticker,
+          name: s.name,
+          type: s.type,
+          price: s.price,
+          changeDay: s.changeDay,
+          changeDayPct: s.changeDayPct,
+          marketCap: s.marketCap,
+          yieldPct: s.yieldPct,
+        }))
+        .sort((a, b) => Math.abs((b.changeDayPct ?? 0)) - Math.abs((a.changeDayPct ?? 0)))
+        .slice(0, 8),
+    [tab],
   );
 
   return (
     <div className="mx-auto max-w-5xl space-y-5">
-      <div>
-        <h1 className="text-2xl font-semibold text-text-primary">Markets</h1>
-        <p className="mt-1 text-sm text-text-secondary">
-          Research stocks, funds, and bonds — look around freely, nothing here commits you to
-          anything.
-        </p>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-semibold text-text-primary">Markets</h1>
+          <p className="mt-1 text-sm text-text-secondary">
+            Research stocks, funds, and bonds — look around freely, nothing here commits you to
+            anything.
+          </p>
+        </div>
+        <DataSourceBadge source={source} />
       </div>
 
       <div className="relative">
@@ -52,9 +110,16 @@ export default function MarketsPage() {
         <input
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          placeholder="Search by ticker or company/fund name…"
-          className="w-full rounded-xl border border-border-strong bg-surface-raised py-2.5 pl-9 pr-3 text-sm focus:outline-none focus:ring-2 focus:ring-brand/40"
+          placeholder={
+            source === "live"
+              ? "Search any US stock, ETF, or fund…"
+              : "Search by ticker or company/fund name…"
+          }
+          className="w-full rounded-xl border border-border-strong bg-surface-raised py-2.5 pl-9 pr-9 text-sm focus:outline-none focus:ring-2 focus:ring-brand/40"
         />
+        {loading && (
+          <Loader2 size={16} className="absolute right-3 top-1/2 -translate-y-1/2 animate-spin text-text-muted" />
+        )}
       </div>
 
       <div role="tablist" className="inline-flex rounded-full border border-border-strong bg-surface p-0.5 text-sm">
@@ -86,17 +151,38 @@ export default function MarketsPage() {
         <Card padded={false} className="overflow-hidden">
           <div className="border-b border-border px-4 py-3 md:px-5">
             <h2 className="text-sm font-semibold">
-              {filtered.length} result{filtered.length === 1 ? "" : "s"}
+              {loading ? "Searching…" : `${results.length} result${results.length === 1 ? "" : "s"}`}
             </h2>
           </div>
-          <SecurityTable items={filtered} type={tab} />
+          <SecurityTable items={results} type={tab} />
         </Card>
       )}
     </div>
   );
 }
 
-function SecurityTable({ items, type }: { items: typeof SECURITIES; type: SecurityType }) {
+function DataSourceBadge({ source }: { source: "live" | "sample" }) {
+  const live = source === "live";
+  return (
+    <span
+      className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium ${
+        live
+          ? "border-status-good/30 bg-status-good/10 text-status-good"
+          : "border-border-strong bg-surface text-text-muted"
+      }`}
+      title={
+        live
+          ? "Live US market data via Polygon.io"
+          : "Built-in sample data. Add POLYGON_API_KEY to .env.local for live data."
+      }
+    >
+      <span className={`h-1.5 w-1.5 rounded-full ${live ? "bg-status-good" : "bg-text-muted"}`} />
+      {live ? "Live data" : "Sample data"}
+    </span>
+  );
+}
+
+function SecurityTable({ items, type }: { items: SearchResult[]; type: SecurityType }) {
   if (items.length === 0) {
     return <p className="px-5 py-8 text-center text-sm text-text-muted">No matches.</p>;
   }
@@ -115,18 +201,20 @@ function SecurityTable({ items, type }: { items: typeof SECURITIES; type: Securi
           <div className="flex shrink-0 items-center gap-6 text-right">
             {type === "bond" ? (
               <div className="hidden text-xs text-text-secondary sm:block">
-                Yield {formatPct(s.yieldPct ?? 0, { digits: 2 })}
+                {s.yieldPct !== undefined ? `Yield ${formatPct(s.yieldPct, { digits: 2 })}` : ""}
               </div>
             ) : (
               <div className="hidden text-xs text-text-secondary sm:block">
                 {s.marketCap ? `Cap ${formatCompactNumber(s.marketCap)}` : ""}
               </div>
             )}
-            <span className="text-sm font-medium text-text-primary">
-              {formatCurrency(s.price, { maxFractionDigits: 2 })}
+            <span className="text-sm font-medium text-text-primary tabular-nums">
+              {s.price !== undefined ? formatCurrency(s.price, { maxFractionDigits: 2 }) : "—"}
             </span>
             <span className="w-24">
-              <ChangeBadge dollarChange={s.changeDay} pctChange={s.changeDayPct} size="sm" />
+              {s.changeDay !== undefined && s.changeDayPct !== undefined ? (
+                <ChangeBadge dollarChange={s.changeDay} pctChange={s.changeDayPct} size="sm" />
+              ) : null}
             </span>
           </div>
         </Link>
