@@ -36,6 +36,8 @@ export interface TradeEvent {
   shares: number;
   price: number;
   reason: string;
+  barIndex?: number; // set by the caller for chart markers
+  ticker?: string;
 }
 
 export function newAccount(startingCash: number): PaperAccount {

@@ -1,30 +1,43 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Pause, Play, RotateCcw, Loader2, TriangleAlert, ShieldCheck, Bot, ChevronDown, Sparkles } from "lucide-react";
+import { Pause, Play, RotateCcw, Loader2, TriangleAlert, ShieldCheck, Bot, ChevronDown, Sparkles, Radar } from "lucide-react";
 import { Card, CardHeader } from "@/components/ui/Card";
 import { formatCurrency } from "@/lib/format";
 import { useAnnouncePage } from "@/lib/page-context";
 import { STRATEGIES, strategyById, signalAt, indicatorReadout, recommendStrategy, type Bar } from "@/lib/trading/strategies";
 import { splitAllocation } from "@/lib/trading/allocation";
-import { newAccount, stepEngine, equity, type PaperAccount, type TradeEvent, type TradeRules } from "@/lib/trading/engine";
+import { newAccount, stepEngine, equity, type PaperAccount, type TradeEvent, type TradeRules, type Position } from "@/lib/trading/engine";
 import { useIntake } from "@/lib/intake-store";
 import { useProfile } from "@/lib/profile-store";
 
 const SPEED_MS = 600;
-const WARMUP = 26;
-const TICKER = "AAPL";
+const WARMUP = 30;
+const RESCAN_EVERY = 20; // bars between market re-scans while flat
+
+// Recent-volatility opportunity score — day trading needs movement.
+function opportunity(bars: Bar[], i: number): number {
+  const n = 30;
+  if (i < n) return 0;
+  let sum = 0;
+  let sumsq = 0;
+  for (let j = i - n + 1; j <= i; j++) {
+    const r = bars[j - 1].c ? (bars[j].c - bars[j - 1].c) / bars[j - 1].c : 0;
+    sum += r;
+    sumsq += r * r;
+  }
+  const mean = sum / n;
+  return Math.sqrt(Math.max(0, sumsq / n - mean * mean)) * 100;
+}
 
 export default function TradePage() {
   useAnnouncePage("Trade");
   const { intake } = useIntake();
   const { profile } = useProfile();
 
-  // Vestly picks the strategy for the user (no choosing) based on income.
   const rec = useMemo(() => recommendStrategy(intake.monthlyIncome), [intake.monthlyIncome]);
   const strategy = strategyById(rec.id);
 
-  // Day-trading capital: from the onboarding split if present, else derive it.
   const dayCapital = useMemo(() => {
     try {
       const raw = localStorage.getItem("ia-daytrading");
@@ -55,8 +68,11 @@ export default function TradePage() {
   const [loading, setLoading] = useState(true);
   const [source, setSource] = useState<"live" | "sample">("sample");
   const [showStrategies, setShowStrategies] = useState(false);
+  const [activeTicker, setActiveTicker] = useState("—");
+  const [universe, setUniverse] = useState<string[]>([]);
 
-  const barsRef = useRef<Bar[]>([]);
+  const barsByTickerRef = useRef<Record<string, Bar[]>>({});
+  const activeRef = useRef("");
   const iRef = useRef(0);
   const acctRef = useRef<PaperAccount | null>(null);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -76,8 +92,30 @@ export default function TradePage() {
     timerRef.current = null;
   }
 
+  function activeBars(): Bar[] {
+    return barsByTickerRef.current[activeRef.current] ?? [];
+  }
+
+  function maybeSwitch(i: number) {
+    const acct = acctRef.current;
+    if (!acct || acct.position) return; // never switch mid-trade
+    let best = activeRef.current;
+    let bestScore = opportunity(activeBars(), i);
+    for (const [t, bars] of Object.entries(barsByTickerRef.current)) {
+      const sc = opportunity(bars, i);
+      if (sc > bestScore * 1.25 && t !== activeRef.current) {
+        best = t;
+        bestScore = sc;
+      }
+    }
+    if (best !== activeRef.current) {
+      activeRef.current = best;
+      setActiveTicker(best);
+    }
+  }
+
   function tick() {
-    const bars = barsRef.current;
+    let bars = activeBars();
     if (iRef.current >= bars.length - 1) {
       clearTimer();
       setRunning(false);
@@ -85,6 +123,11 @@ export default function TradePage() {
     }
     iRef.current += 1;
     const i = iRef.current;
+    if (i % RESCAN_EVERY === 0) {
+      maybeSwitch(i);
+      bars = activeBars();
+    }
+    if (i >= bars.length) return;
     const price = bars[i].c;
     const sig = signalAt(strategyRef.current, bars, i);
     const acct = acctRef.current;
@@ -93,7 +136,11 @@ export default function TradePage() {
     acctRef.current = next;
     setAccount(next);
     setIdx(i);
-    if (trade) setTrades((t) => [trade, ...t].slice(0, 60));
+    if (trade) {
+      trade.barIndex = i;
+      trade.ticker = activeRef.current;
+      setTrades((t) => [trade, ...t].slice(0, 60));
+    }
     if (next.halted) {
       clearTimer();
       setRunning(false);
@@ -109,15 +156,31 @@ export default function TradePage() {
   async function boot() {
     setLoading(true);
     try {
-      const res = await fetch(`/api/market/intraday?ticker=${TICKER}`);
+      const res = await fetch("/api/market/scan");
       const data = await res.json();
-      const bars: Bar[] = data.bars ?? [];
-      if (bars.length < WARMUP + 5) {
+      const results: Array<{ ticker: string; bars: Bar[] }> = data.results ?? [];
+      if (results.length === 0) {
         setLoading(false);
         return;
       }
       setSource(data.source === "live" ? "live" : "sample");
-      barsRef.current = bars;
+      const map: Record<string, Bar[]> = {};
+      results.forEach((r) => (map[r.ticker] = r.bars));
+      barsByTickerRef.current = map;
+      setUniverse(results.map((r) => r.ticker));
+      // Pick the highest-opportunity stock at the warmup point.
+      const at = WARMUP;
+      let best = results[0].ticker;
+      let bestScore = -1;
+      for (const r of results) {
+        const sc = opportunity(r.bars, Math.min(at, r.bars.length - 1));
+        if (sc > bestScore) {
+          best = r.ticker;
+          bestScore = sc;
+        }
+      }
+      activeRef.current = best;
+      setActiveTicker(best);
       iRef.current = WARMUP;
       acctRef.current = newAccount(dayCapital);
       setAccount(acctRef.current);
@@ -131,7 +194,6 @@ export default function TradePage() {
     }
   }
 
-  // Auto-run on load (fully automated). Guard against React strict-mode double invoke.
   useEffect(() => {
     if (startedRef.current) return;
     startedRef.current = true;
@@ -140,11 +202,12 @@ export default function TradePage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const price = account && barsRef.current.length ? barsRef.current[idx].c : 0;
+  const bars = activeBars();
+  const price = account && bars.length ? bars[idx]?.c ?? 0 : 0;
   const eq = account ? equity(account, price) : 0;
   const eqChange = account ? eq - account.startingCash : 0;
   const eqChangePct = account && account.startingCash > 0 ? (eqChange / account.startingCash) * 100 : 0;
-  const readout = account ? indicatorReadout(rec.id, barsRef.current, idx) : "";
+  const readout = account ? indicatorReadout(rec.id, bars, idx) : "";
 
   return (
     <div className="mx-auto max-w-5xl space-y-5">
@@ -154,11 +217,11 @@ export default function TradePage() {
             <Bot size={22} className="text-brand" /> Automated day trading
           </h1>
           <p className="mt-1 max-w-2xl text-sm text-text-secondary">
-            Vestly picks the strategy, sets the guardrails, and trades {TICKER} for you automatically —
-            going <span className="text-status-good">long</span> or{" "}
+            Vestly scans the market for the best stock to trade, picks the strategy, sets the guardrails,
+            and trades it for you automatically — going <span className="text-status-good">long</span> or{" "}
             <span className="text-status-critical">short</span> to aim for gains whether the price rises
             or falls. Paper money only, no real orders. Day trading is high-risk and most active traders
-            underperform a simple index; this is a safe place to learn how it works.
+            underperform a simple index; this is a safe place to learn.
           </p>
         </div>
         <span
@@ -173,11 +236,29 @@ export default function TradePage() {
         </span>
       </div>
 
-      {/* Hero: allocated capital + live P&L */}
+      {universe.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2 text-xs text-text-muted">
+          <Radar size={14} className="text-brand" />
+          <span>Scanning {universe.length} stocks:</span>
+          {universe.map((t) => (
+            <span
+              key={t}
+              className={`rounded-full px-2 py-0.5 font-medium ${
+                t === activeTicker ? "bg-brand text-white" : "bg-surface text-text-secondary"
+              }`}
+            >
+              {t}
+            </span>
+          ))}
+        </div>
+      )}
+
       <Card>
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
-            <p className="text-xs uppercase tracking-wide text-text-muted">Day-trading account · {TICKER}</p>
+            <p className="text-xs uppercase tracking-wide text-text-muted">
+              Day-trading account · now trading <span className="font-semibold text-text-secondary">{activeTicker}</span>
+            </p>
             <p className="stat-num mt-1 text-4xl font-medium text-text-primary">{formatCurrency(eq)}</p>
             {account && (
               <p className={`text-sm font-medium ${eqChange >= 0 ? "text-status-good" : "text-status-critical"}`}>
@@ -233,16 +314,27 @@ export default function TradePage() {
         )}
 
         {account ? (
-          <TradeChart closes={barsRef.current.map((b) => b.c)} idx={idx} />
+          <RRChart bars={bars} idx={idx} position={account.position} trades={trades} />
         ) : (
-          <div className="mt-4 flex h-[160px] items-center justify-center gap-2 text-sm text-text-muted">
+          <div className="mt-4 flex h-[180px] items-center justify-center gap-2 text-sm text-text-muted">
             {loading ? (
               <>
-                <Loader2 size={16} className="animate-spin" /> Starting your bot…
+                <Loader2 size={16} className="animate-spin" /> Scanning the market…
               </>
             ) : (
               "Couldn't load market data — try Restart."
             )}
+          </div>
+        )}
+
+        {account && (
+          <div className="mt-3 flex flex-wrap items-center gap-4 text-[11px] text-text-muted">
+            <span className="inline-flex items-center gap-1.5">
+              <span className="h-2 w-3 rounded-sm bg-status-critical/25" /> Risk (to stop-loss)
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="h-2 w-3 rounded-sm bg-brand/20" /> Reward target (1:4)
+            </span>
           </div>
         )}
 
@@ -276,7 +368,6 @@ export default function TradePage() {
       </Card>
 
       <div className="grid gap-5 lg:grid-cols-[1.2fr_1fr]">
-        {/* Strategy explanation */}
         <Card>
           <div className="mb-2 flex items-center gap-2">
             <Sparkles size={15} className="text-accent-amber" />
@@ -288,7 +379,6 @@ export default function TradePage() {
             <p className="text-xs font-semibold text-brand">Why Vestly chose this for you</p>
             <p className="mt-1 text-xs text-text-secondary">{rec.reason}</p>
           </div>
-
           <button
             onClick={() => setShowStrategies((s) => !s)}
             className="mt-3 flex w-full items-center justify-between text-left text-xs font-medium text-text-secondary hover:text-text-primary"
@@ -310,7 +400,6 @@ export default function TradePage() {
           )}
         </Card>
 
-        {/* Trade log */}
         <Card>
           <CardHeader title="Trade log" subtitle="Every order the bot placed, and why" />
           {trades.length === 0 ? (
@@ -332,6 +421,7 @@ export default function TradePage() {
                   </span>
                   <span className="min-w-0 flex-1">
                     <span className="block text-text-primary">
+                      {t.ticker ? `${t.ticker} · ` : ""}
                       {t.shares.toFixed(2)} sh @ {formatCurrency(t.price, { maxFractionDigits: 2 })}
                     </span>
                     <span className="block text-[11px] text-text-muted">{t.reason}</span>
@@ -367,30 +457,88 @@ function Metric({ label, value, sub, tone }: { label: string; value: string; sub
   );
 }
 
-function TradeChart({ closes, idx }: { closes: number[]; idx: number }) {
-  const windowSize = 80;
+/** Candlestick chart with the risk (red) and reward (green, 1:4) zones + stop-loss line, like a real
+ *  trading terminal — so the user can see what the bot is risking vs. aiming for. */
+function RRChart({ bars, idx, position, trades }: { bars: Bar[]; idx: number; position: Position | null; trades: TradeEvent[] }) {
+  const windowSize = 70;
   const start = Math.max(0, idx - windowSize + 1);
-  const slice = closes.slice(start, idx + 1);
-  if (slice.length < 2) return <div className="mt-4 h-[180px]" />;
+  const slice = bars.slice(start, idx + 1);
+  if (slice.length < 2) return <div className="mt-4 h-[220px]" />;
 
   const W = 560;
-  const H = 180;
-  const min = Math.min(...slice);
-  const max = Math.max(...slice);
+  const H = 220;
+  const pad = 6;
+  let min = Math.min(...slice.map((b) => b.l));
+  let max = Math.max(...slice.map((b) => b.h));
+
+  let entry = 0;
+  let stop = 0;
+  let target = 0;
+  if (position) {
+    entry = position.avgPrice;
+    stop = position.stopPrice;
+    const riskDist = Math.abs(entry - stop) || entry * 0.01;
+    target = position.side === "long" ? entry + 4 * riskDist : entry - 4 * riskDist;
+    min = Math.min(min, stop, target, entry);
+    max = Math.max(max, stop, target, entry);
+  }
   const range = max - min || 1;
-  const stepX = W / (slice.length - 1);
-  const xy = (v: number, i: number) => [i * stepX, H - 6 - ((v - min) / range) * (H - 12)] as const;
-  const line = slice.map((v, i) => `${i === 0 ? "M" : "L"}${xy(v, i)[0].toFixed(1)},${xy(v, i)[1].toFixed(1)}`).join(" ");
-  const [lx, ly] = xy(slice[slice.length - 1], slice.length - 1);
-  const rising = slice[slice.length - 1] >= slice[0];
-  const color = rising ? "var(--status-good)" : "var(--status-critical)";
+  const yOf = (v: number) => pad + (H - 2 * pad) - ((v - min) / range) * (H - 2 * pad);
+  const slot = W / slice.length;
+  const bodyW = Math.max(1.5, slot * 0.6);
 
   return (
     <div className="mt-4 overflow-hidden">
-      <svg viewBox={`0 0 ${W} ${H}`} className="w-full" style={{ height: 180 }} aria-hidden="true">
-        <path d={`${line} L${W},${H} L0,${H} Z`} fill={color} fillOpacity="0.08" />
-        <path d={line} fill="none" stroke={color} strokeWidth="1.6" strokeLinejoin="round" />
-        <circle cx={lx} cy={ly} r="3.5" fill={color} />
+      <svg viewBox={`0 0 ${W} ${H}`} className="w-full" style={{ height: 220 }} aria-hidden="true">
+        {/* Risk & reward zones */}
+        {position && (
+          <>
+            <rect x={0} width={W} y={Math.min(yOf(entry), yOf(stop))} height={Math.abs(yOf(entry) - yOf(stop))} fill="var(--status-critical)" fillOpacity="0.12" />
+            <rect x={0} width={W} y={Math.min(yOf(entry), yOf(target))} height={Math.abs(yOf(entry) - yOf(target))} fill="var(--brand)" fillOpacity="0.10" />
+            {/* entry, stop, target lines */}
+            <line x1={0} x2={W} y1={yOf(entry)} y2={yOf(entry)} stroke="var(--text-muted)" strokeWidth="0.75" strokeDasharray="3 3" />
+            <line x1={0} x2={W} y1={yOf(stop)} y2={yOf(stop)} stroke="var(--status-critical)" strokeWidth="1" />
+            <line x1={0} x2={W} y1={yOf(target)} y2={yOf(target)} stroke="var(--status-good)" strokeWidth="0.75" strokeDasharray="4 3" />
+          </>
+        )}
+
+        {/* Candles */}
+        {slice.map((b, k) => {
+          const x = k * slot + slot / 2;
+          const up = b.c >= b.o;
+          const color = up ? "var(--status-good)" : "var(--status-critical)";
+          const bodyTop = yOf(Math.max(b.o, b.c));
+          const bodyH = Math.max(1, Math.abs(yOf(b.o) - yOf(b.c)));
+          return (
+            <g key={k}>
+              <line x1={x} x2={x} y1={yOf(b.h)} y2={yOf(b.l)} stroke={color} strokeWidth="0.8" />
+              <rect x={x - bodyW / 2} y={bodyTop} width={bodyW} height={bodyH} fill={color} />
+            </g>
+          );
+        })}
+
+        {/* Trade entry markers */}
+        {trades
+          .filter((t) => t.barIndex !== undefined && t.barIndex >= start && t.barIndex <= idx)
+          .map((t) => {
+            const k = (t.barIndex as number) - start;
+            const x = k * slot + slot / 2;
+            const bull = t.side === "buy" || t.side === "cover";
+            const y = yOf(t.price);
+            const dy = bull ? 8 : -8;
+            const fill = bull ? "var(--status-good)" : "var(--status-critical)";
+            return <polygon key={t.id} points={`${x},${y + (bull ? 6 : -6)} ${x - 4},${y + dy} ${x + 4},${y + dy}`} fill={fill} />;
+          })}
+
+        {/* SL label */}
+        {position && (
+          <g>
+            <rect x={W - 34} y={yOf(stop) - 8} width={32} height={16} rx={3} fill="var(--text-primary)" />
+            <text x={W - 18} y={yOf(stop) + 4} textAnchor="middle" fontSize="10" fill="var(--background)" fontWeight="700">
+              SL
+            </text>
+          </g>
+        )}
       </svg>
     </div>
   );
