@@ -10,6 +10,7 @@ import { TimeframeToggle } from "@/components/charts/TimeframeToggle";
 import { AllocationDonut } from "@/components/charts/AllocationDonut";
 import { RiskSlider } from "@/components/charts/RiskSlider";
 import { Sparkline } from "@/components/charts/Sparkline";
+import { DashboardNews } from "@/components/news/DashboardNews";
 import {
   ACTIVITY_FEED,
   USER_PROFILE,
@@ -226,6 +227,9 @@ export default function DashboardPage() {
           ))}
         </ul>
       </Card>
+
+      {/* Personalized news for your holdings */}
+      <DashboardNews />
 
       {portfolio.cash > 0 && (
         <p className="text-center text-xs text-text-muted">
