@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { useRouter } from "next/navigation";
+import { useRouter, usePathname } from "next/navigation";
 import { Bell, Search, User } from "lucide-react";
 import { SECURITIES, safeToInvest, FINANCIAL_INTAKE } from "@/lib/mock-data";
 import { formatCurrency } from "@/lib/format";
@@ -9,6 +9,8 @@ import Link from "next/link";
 
 export function TopBar() {
   const router = useRouter();
+  const pathname = usePathname();
+  const tradeActive = pathname?.startsWith("/trade") ?? false;
   const [query, setQuery] = useState("");
   const [open, setOpen] = useState(false);
   const { amount } = useMemo(() => safeToInvest(FINANCIAL_INTAKE), []);
@@ -62,6 +64,26 @@ export function TopBar() {
             ))}
           </div>
         )}
+      </div>
+
+      {/* Mode toggle: long-term investing vs. day trading */}
+      <div className="mx-auto hidden items-center rounded-full border border-border-strong bg-surface p-0.5 text-xs font-semibold sm:flex">
+        <Link
+          href="/dashboard"
+          className={`rounded-full px-4 py-1.5 transition-colors ${
+            !tradeActive ? "bg-accent-amber text-white" : "text-text-secondary hover:text-text-primary"
+          }`}
+        >
+          Invest
+        </Link>
+        <Link
+          href="/trade"
+          className={`rounded-full px-4 py-1.5 transition-colors ${
+            tradeActive ? "bg-accent-amber text-white" : "text-text-secondary hover:text-text-primary"
+          }`}
+        >
+          Trade
+        </Link>
       </div>
 
       <div className="ml-auto flex items-center gap-2 md:gap-3">

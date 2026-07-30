@@ -18,6 +18,7 @@ import {
   pgNews,
   pgDetails,
   pgPrevClose,
+  pgIntraday,
   quoteFromHistory,
 } from "./polygon";
 
@@ -152,6 +153,27 @@ export async function quickSecurity(
   }
   if (mock) return { ticker: mock.ticker, name: mock.name, type: mock.type, price: mock.price };
   return null;
+}
+
+/** Intraday bars for the day-trading engine. Live 5-min bars when available; otherwise a
+ *  synthetic random-walk series (clearly a sample) so the trading sandbox always works. */
+export async function getIntraday(
+  ticker: string,
+): Promise<{ source: DataSource; bars: Array<{ t: number; c: number }> }> {
+  if (isLiveEnabled()) {
+    const bars = await pgIntraday(ticker);
+    if (bars && bars.length > 30) return { source: "live", bars };
+  }
+  const base = getMockSecurity(ticker)?.price ?? 100;
+  const bars: Array<{ t: number; c: number }> = [];
+  let p = base;
+  const now = Date.now();
+  const n = 300;
+  for (let i = 0; i < n; i++) {
+    p = Math.max(1, p * (1 + (Math.random() - 0.5) * 0.006));
+    bars.push({ t: now - (n - i) * 5 * 60_000, c: Math.round(p * 100) / 100 });
+  }
+  return { source: "sample", bars };
 }
 
 export async function getNews(ticker: string): Promise<{ source: DataSource; news: NewsItem[] }> {
