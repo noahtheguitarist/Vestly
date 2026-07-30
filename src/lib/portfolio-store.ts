@@ -1,8 +1,17 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { CASH_UNINVESTED, HOLDINGS, getSecurity } from "./mock-data";
+import { getSecurity } from "./mock-data";
 import type { SecurityType } from "./types";
+
+export interface PlanPick {
+  ticker: string;
+  name: string;
+  type: SecurityType;
+  allocationPct: number;
+  price: number;
+  why?: string;
+}
 
 export interface PortfolioHolding {
   ticker: string;
@@ -22,24 +31,10 @@ export interface PortfolioData {
 
 const STORAGE_KEY = "ia-portfolio";
 
-/** Starting portfolio, seeded from the demo positions (so a first look is rich, but everything is now mutable and truly the user's). */
+/** A brand-new portfolio is empty — no cash, no holdings — until the user funds it and
+ *  invests. Nothing is shown as "yours" that you didn't put there. */
 export function seedPortfolio(): PortfolioData {
-  return {
-    cash: CASH_UNINVESTED,
-    holdings: HOLDINGS.map((h) => {
-      const sec = getSecurity(h.ticker);
-      return {
-        ticker: h.ticker,
-        name: sec?.name ?? h.ticker,
-        type: sec?.type ?? "stock",
-        shares: h.shares,
-        costBasis: h.costBasis,
-        lastPrice: sec?.price ?? h.costBasis,
-        addedAt: h.addedAt,
-        whyRecommended: h.whyRecommended,
-      };
-    }),
-  };
+  return { cash: 0, holdings: [] };
 }
 
 function load(): PortfolioData {
@@ -195,10 +190,47 @@ export function usePortfolio() {
     persist(fresh);
   }, [persist]);
 
+  // Fund the account and invest a recommended plan in one step (empty-state get-started flow).
+  const investPlan = useCallback(
+    (picks: PlanPick[], amount: number) => {
+      const holdings: PortfolioHolding[] = picks
+        .filter((p) => p.price > 0)
+        .map((p) => {
+          const dollars = (amount * p.allocationPct) / 100;
+          return {
+            ticker: p.ticker,
+            name: p.name,
+            type: p.type,
+            shares: dollars / p.price,
+            costBasis: p.price,
+            lastPrice: p.price,
+            addedAt: new Date().toISOString(),
+            whyRecommended: p.why,
+          };
+        });
+      const invested = holdings.reduce((s, h) => s + h.costBasis * h.shares, 0);
+      persist({ cash: Math.max(0, amount - invested), holdings });
+    },
+    [persist],
+  );
+
+  // Add paper cash without buying anything (explore-first).
+  const deposit = useCallback((amount: number) => {
+    setData((prev) => {
+      const next = { ...prev, cash: prev.cash + amount };
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        /* ignore */
+      }
+      return next;
+    });
+  }, []);
+
   const sharesOwned = useCallback(
     (ticker: string) => data.holdings.find((h) => h.ticker === ticker.toUpperCase())?.shares ?? 0,
     [data.holdings],
   );
 
-  return { data, loaded, buy, sell, reset, sharesOwned };
+  return { data, loaded, buy, sell, reset, sharesOwned, investPlan, deposit };
 }

@@ -86,26 +86,26 @@ export default function OnboardingPage() {
           onboardingComplete: true,
         }),
       );
-      // Start the portfolio fresh — from the user's own recommended picks, not demo holdings.
+      // Start the portfolio EMPTY — nothing is "yours" until you fund it and invest.
+      localStorage.setItem("ia-portfolio", JSON.stringify({ cash: 0, holdings: [] }));
+      // Save the recommendation as a target plan (percentages) the dashboard can act on later.
       if (!blocked && recs.length > 0) {
-        const holdings = recs.map((p) => ({
-          ticker: p.ticker,
-          name: p.name,
-          type: pickType(p.assetClass),
-          shares: p.shares,
-          costBasis: p.price,
-          lastPrice: p.price,
-          addedAt: new Date().toISOString(),
-          whyRecommended: p.why,
-        }));
-        const invested = recs.reduce((s, p) => s + p.dollarAmount, 0);
         localStorage.setItem(
-          "ia-portfolio",
-          JSON.stringify({ cash: Math.max(0, pool - invested), holdings }),
+          "ia-plan",
+          JSON.stringify({
+            riskScore,
+            picks: recs.map((p) => ({
+              ticker: p.ticker,
+              name: p.name,
+              type: pickType(p.assetClass),
+              allocationPct: p.allocationPct,
+              price: p.price,
+              why: p.why,
+            })),
+          }),
         );
       } else {
-        // Not ready to invest yet — start with cash, no holdings.
-        localStorage.setItem("ia-portfolio", JSON.stringify({ cash: pool, holdings: [] }));
+        localStorage.removeItem("ia-plan");
       }
     } catch {
       // non-critical for a prototype
@@ -266,7 +266,7 @@ export default function OnboardingPage() {
               <div className="mb-2 flex items-center gap-2">
                 <Sparkles size={15} className="text-accent-amber" />
                 <p className="text-sm font-semibold text-text-primary">
-                  A starting portfolio for you — {formatCurrency(pool)}
+                  Your recommended allocation
                 </p>
               </div>
               {recsLoading ? (
@@ -274,31 +274,27 @@ export default function OnboardingPage() {
                   <Loader2 size={15} className="animate-spin" /> Building your recommendation…
                 </div>
               ) : (
-                <div className="divide-y divide-border">
+                <div className="space-y-2.5">
                   {recs.map((p) => (
-                    <div key={p.ticker} className="flex items-center gap-3 py-2">
-                      <span className="w-14 text-sm font-semibold text-text-primary">{p.ticker}</span>
+                    <div key={p.ticker} className="flex items-center gap-3">
+                      <span className="w-14 shrink-0 text-sm font-semibold text-text-primary">{p.ticker}</span>
                       <span className="min-w-0 flex-1">
-                        <span className="block truncate text-xs text-text-secondary">{p.name}</span>
-                        <span className="block text-[11px] text-text-muted">{p.why}</span>
-                      </span>
-                      <span className="shrink-0 text-right">
-                        <span className="block text-sm font-medium text-text-primary tabular-nums">
-                          {p.allocationPct}%
+                        <span className="mb-0.5 flex items-center justify-between gap-2">
+                          <span className="truncate text-xs text-text-secondary">{p.name}</span>
+                          <span className="shrink-0 text-sm font-semibold text-brand tabular-nums">{p.allocationPct}%</span>
                         </span>
-                        <span className="block text-[11px] text-text-muted tabular-nums">
-                          {formatCurrency(p.dollarAmount)}
+                        <span className="block h-1.5 rounded-full bg-border-strong">
+                          <span className="block h-full rounded-full bg-brand" style={{ width: `${p.allocationPct}%` }} />
                         </span>
                       </span>
                     </div>
                   ))}
                 </div>
               )}
-              <p className="mt-2 text-[11px] text-text-muted">
-                {recs.some((p) => p.live) ? "Live prices" : "Reference prices"} · diversified for your
-                {" "}
-                {riskLabelForScore(riskScore).toLowerCase()} profile. Adding these sets up your
-                portfolio (paper — no real money).
+              <p className="mt-3 text-[11px] text-text-muted">
+                A target mix for your {riskLabelForScore(riskScore).toLowerCase()} profile — shown as
+                percentages because you haven&apos;t invested anything yet. When you&apos;re ready,
+                you&apos;ll choose an amount and we&apos;ll apply this split (paper — no real money).
               </p>
             </div>
           )}

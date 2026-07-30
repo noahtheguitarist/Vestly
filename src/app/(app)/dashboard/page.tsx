@@ -2,11 +2,9 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { ChevronRight, TrendingUp } from "lucide-react";
+import { ChevronRight, TrendingUp, LineChart } from "lucide-react";
 import { Card, CardHeader } from "@/components/ui/Card";
 import { ChangeBadge } from "@/components/ui/ChangeBadge";
-import { PerformanceChart } from "@/components/charts/PerformanceChart";
-import { TimeframeToggle } from "@/components/charts/TimeframeToggle";
 import { AllocationDonut } from "@/components/charts/AllocationDonut";
 import { RiskSlider } from "@/components/charts/RiskSlider";
 import { Sparkline } from "@/components/charts/Sparkline";
@@ -16,7 +14,6 @@ import {
   changeOverTimeframe,
   getSecurity,
   historyForTimeframe,
-  portfolioHistory,
   safeToInvest,
   FINANCIAL_INTAKE,
 } from "@/lib/mock-data";
@@ -28,6 +25,7 @@ import {
   topHoldingsFrom,
   allocationFrom,
   priceFor,
+  type PlanPick,
 } from "@/lib/portfolio-store";
 import { formatCurrency, formatDate } from "@/lib/format";
 import type { Timeframe } from "@/lib/types";
@@ -35,27 +33,36 @@ import { useAnnouncePage } from "@/lib/page-context";
 
 export default function DashboardPage() {
   useAnnouncePage("Dashboard");
-  const [timeframe, setTimeframe] = useState<Timeframe>("1M");
-  const [showBenchmark, setShowBenchmark] = useState(false);
+  const timeframe: Timeframe = "1M";
   const [mounted, setMounted] = useState(false);
 
   useEffect(() => setMounted(true), []);
 
-  const { data: portfolio } = usePortfolio();
+  const { data: portfolio, investPlan, deposit } = usePortfolio();
   const { profile } = useProfile();
   const totalPortfolio = totalValue(portfolio);
   const investedValue = holdingsValue(portfolio);
+  const empty = portfolio.holdings.length === 0 && portfolio.cash === 0;
 
-  const history = portfolioHistory(timeframe);
-  const { dollarChange, pctChange } = changeOverTimeframe(history);
+  // Real return since purchase (no fabricated daily/yearly history).
+  const totalCost = portfolio.holdings.reduce((s, h) => s + h.costBasis * h.shares, 0);
+  const totalGain = investedValue - totalCost;
+  const totalGainPct = totalCost > 0 ? (totalGain / totalCost) * 100 : 0;
+
   const allocation = allocationFrom(portfolio);
   const holdings = topHoldingsFrom(portfolio, 5);
   const { amount: safeAmount, reasons } = safeToInvest(FINANCIAL_INTAKE);
 
-  // KPI tiles — three timeframe returns + cash on hand
-  const dayChange = changeOverTimeframe(portfolioHistory("1D"));
-  const yearChange = changeOverTimeframe(portfolioHistory("1Y"));
-  const allChange = changeOverTimeframe(portfolioHistory("ALL"));
+  // Recommended plan saved at onboarding (for the get-started card).
+  const [plan, setPlan] = useState<{ picks: PlanPick[] } | null>(null);
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem("ia-plan");
+      if (raw) setPlan(JSON.parse(raw));
+    } catch {
+      /* ignore */
+    }
+  }, []);
 
   return (
     <div className="mx-auto max-w-6xl space-y-5">
@@ -66,52 +73,61 @@ export default function DashboardPage() {
           <h1 className="stat-num text-4xl font-medium tracking-tight text-text-primary md:text-5xl">
             {formatCurrency(totalPortfolio, { maxFractionDigits: 2 })}
           </h1>
-          {mounted && <ChangeBadge dollarChange={dollarChange} pctChange={pctChange} />}
-          <span className="text-xs text-text-muted">
-            {timeframe === "1D" ? "today" : timeframe === "ALL" ? "all-time" : `past ${timeframeWord(timeframe)}`}
-          </span>
+          {mounted && !empty && totalCost > 0 && (
+            <>
+              <ChangeBadge dollarChange={totalGain} pctChange={totalGainPct} />
+              <span className="text-xs text-text-muted">total return since you invested</span>
+            </>
+          )}
         </div>
       </div>
 
-      {/* KPI tiles */}
+      {/* Get started — shown until the user funds the account */}
+      {empty && <GetStarted plan={plan} onInvest={investPlan} onDeposit={deposit} />}
+
+      {/* KPI tiles — real numbers, no fabricated history */}
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <StatTile label="Today" value={formatCurrency(dayChange.dollarChange)} pct={dayChange.pctChange} mounted={mounted} />
-        <StatTile label="Past year" value={formatCurrency(yearChange.dollarChange)} pct={yearChange.pctChange} mounted={mounted} />
-        <StatTile label="All-time" value={formatCurrency(allChange.dollarChange)} pct={allChange.pctChange} mounted={mounted} />
-        <StatTile label="Cash on hand" value={formatCurrency(portfolio.cash)} accent="amber" caption={`${formatCurrency(investedValue)} invested`} />
+        <StatTile label="Invested" value={formatCurrency(investedValue)} caption={`${portfolio.holdings.length} position${portfolio.holdings.length === 1 ? "" : "s"}`} />
+        <StatTile
+          label="Total return"
+          value={formatCurrency(totalGain)}
+          pct={totalCost > 0 ? totalGainPct : undefined}
+          mounted={mounted}
+          caption={totalCost > 0 ? undefined : "once you invest"}
+        />
+        <StatTile label="Cash on hand" value={formatCurrency(portfolio.cash)} accent="amber" />
+        <StatTile label="Total value" value={formatCurrency(totalPortfolio)} caption="cash + holdings" />
       </div>
 
-      {/* Performance graph */}
+      {/* Performance */}
       <Card>
-        <div className="mb-1 flex flex-wrap items-center justify-between gap-3">
-          <CardHeader title="Performance" />
-          <div className="flex items-center gap-3">
-            <label className="flex items-center gap-1.5 text-xs text-text-secondary">
-              <input
-                type="checkbox"
-                checked={showBenchmark}
-                onChange={(e) => setShowBenchmark(e.target.checked)}
-                className="h-3.5 w-3.5 rounded border-border-strong accent-[var(--brand)]"
-              />
-              Compare to S&amp;P 500
-            </label>
-            <TimeframeToggle value={timeframe} onChange={setTimeframe} />
+        <CardHeader title="Performance" />
+        {empty ? (
+          <div className="flex h-[200px] flex-col items-center justify-center gap-2 text-center text-sm text-text-muted">
+            <LineChart size={26} className="opacity-40" />
+            <p>Your performance chart appears once you invest.</p>
           </div>
-        </div>
-        {mounted ? (
-          <PerformanceChart data={history} timeframe={timeframe} showBenchmark={showBenchmark} />
         ) : (
-          <div className="h-[260px]" />
+          <div className="flex h-[200px] flex-col items-center justify-center gap-1.5 px-4 text-center">
+            <p className="stat-num text-3xl font-medium text-text-primary">
+              {formatCurrency(totalPortfolio)}
+            </p>
+            {totalCost > 0 && (
+              <p className={`text-sm font-medium ${totalGain >= 0 ? "text-status-good" : "text-status-critical"}`}>
+                {totalGain >= 0 ? "+" : ""}
+                {formatCurrency(totalGain)} ({totalGainPct.toFixed(1)}%) since you invested
+              </p>
+            )}
+            <p className="mt-1 max-w-md text-xs text-text-muted">
+              We track your portfolio from your first investment — the daily trend line fills in over
+              the coming days.{" "}
+              <Link href="/learn" className="text-brand hover:underline">
+                Why short-term swings don&apos;t matter much
+              </Link>
+              .
+            </p>
+          </div>
         )}
-        <p className="mt-3 text-xs text-text-muted">
-          Paper gains and losses aren&apos;t realized until you sell. Your time horizon is{" "}
-          {FINANCIAL_INTAKE.timeHorizonYears} years — short-term swings matter far less than the
-          long-term trend.{" "}
-          <Link href="/learn" className="text-brand hover:underline">
-            Learn why volatility is normal
-          </Link>
-          .
-        </p>
       </Card>
 
       <div className="grid gap-5 lg:grid-cols-3">
@@ -282,15 +298,85 @@ function StatTile({
   );
 }
 
-function timeframeWord(tf: Timeframe): string {
-  switch (tf) {
-    case "1W":
-      return "week";
-    case "1M":
-      return "month";
-    case "1Y":
-      return "year";
-    default:
-      return "";
-  }
+function GetStarted({
+  plan,
+  onInvest,
+  onDeposit,
+}: {
+  plan: { picks: PlanPick[] } | null;
+  onInvest: (picks: PlanPick[], amount: number) => void;
+  onDeposit: (amount: number) => void;
+}) {
+  const [amount, setAmount] = useState("5000");
+  const amt = Number(amount) || 0;
+  const hasPlan = Boolean(plan?.picks?.length);
+
+  return (
+    <Card className="border-brand/25 bg-gradient-to-br from-brand/5 to-accent-amber/5">
+      <CardHeader
+        title="Get started"
+        subtitle="You haven't invested yet. Put money in to begin — paper money, no real cash."
+      />
+      {hasPlan ? (
+        <>
+          <p className="mb-2 text-[11px] font-medium uppercase tracking-wide text-text-muted">
+            Your recommended allocation
+          </p>
+          <div className="mb-4 space-y-2">
+            {plan!.picks.map((p) => (
+              <div key={p.ticker} className="flex items-center gap-3">
+                <span className="w-14 shrink-0 text-sm font-semibold text-text-primary">{p.ticker}</span>
+                <span className="h-1.5 flex-1 rounded-full bg-border-strong">
+                  <span className="block h-full rounded-full bg-brand" style={{ width: `${p.allocationPct}%` }} />
+                </span>
+                <span className="w-10 shrink-0 text-right text-sm font-semibold text-brand tabular-nums">
+                  {p.allocationPct}%
+                </span>
+              </div>
+            ))}
+          </div>
+          <div className="flex flex-wrap items-end gap-3">
+            <label className="block">
+              <span className="mb-1 block text-xs text-text-secondary">Amount to invest</span>
+              <div className="relative">
+                <span className="absolute left-3 top-1/2 -translate-y-1/2 text-text-muted">$</span>
+                <input
+                  type="number"
+                  min={0}
+                  value={amount}
+                  onChange={(e) => setAmount(e.target.value)}
+                  className="w-40 rounded-lg border border-border-strong bg-surface py-2 pl-7 pr-3 text-sm focus:outline-none focus:ring-2 focus:ring-brand/40"
+                />
+              </div>
+            </label>
+            <button
+              disabled={amt <= 0}
+              onClick={() => onInvest(plan!.picks, amt)}
+              className="rounded-full bg-brand px-5 py-2.5 text-sm font-semibold text-white hover:bg-brand-dark disabled:opacity-40"
+            >
+              Invest this plan
+            </button>
+            <button
+              onClick={() => amt > 0 && onDeposit(amt)}
+              className="rounded-full border border-border-strong px-4 py-2.5 text-xs font-semibold text-text-secondary hover:bg-surface"
+            >
+              Just add cash to explore
+            </button>
+          </div>
+        </>
+      ) : (
+        <div className="flex flex-wrap items-center gap-3">
+          <p className="flex-1 text-sm text-text-secondary">
+            Add paper cash, then head to Markets to make your first investment.
+          </p>
+          <button
+            onClick={() => onDeposit(5000)}
+            className="rounded-full bg-brand px-5 py-2.5 text-sm font-semibold text-white hover:bg-brand-dark"
+          >
+            Add $5,000 to start
+          </button>
+        </div>
+      )}
+    </Card>
+  );
 }

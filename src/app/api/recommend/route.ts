@@ -21,7 +21,7 @@ export async function GET(request: Request) {
   const risk = Number(searchParams.get("risk")) || 5;
   const amount = Math.max(0, Number(searchParams.get("amount")) || 0);
 
-  const targets = buildRecommendation(risk);
+  const targets = buildRecommendation(risk, amount);
   const picks: RecPick[] = [];
 
   // Sequential to respect Polygon rate limits; falls back to a reference price so a

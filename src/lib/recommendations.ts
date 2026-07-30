@@ -125,8 +125,22 @@ export interface RecTarget {
   why: string;
 }
 
-export function buildRecommendation(riskScore: number): RecTarget[] {
+/**
+ * Amount also shapes the mix, not just the dollar sizing: a small starting amount is kept
+ * simple and stable (you can't meaningfully diversify $500 into a risky sleeve), while more
+ * money unlocks the fuller stable-plus-growth blend the risk score allows.
+ */
+function effectiveRisk(riskScore: number, amount: number): number {
   const risk = Math.max(1, Math.min(10, riskScore));
+  let cap = 10;
+  if (amount > 0 && amount < 2000) cap = 3;
+  else if (amount < 10000) cap = 6;
+  else if (amount < 50000) cap = 8;
+  return Math.min(risk, cap);
+}
+
+export function buildRecommendation(riskScore: number, amount = 0): RecTarget[] {
+  const risk = effectiveRisk(riskScore, amount);
   return allocationFor(risk).map((s) => ({
     ticker: pickTicker(s.cls, risk),
     allocationPct: s.pct,
