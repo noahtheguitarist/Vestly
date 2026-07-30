@@ -18,6 +18,7 @@ import { ChangeBadge } from "@/components/ui/ChangeBadge";
 import { PerformanceChart } from "@/components/charts/PerformanceChart";
 import { TimeframeToggle } from "@/components/charts/TimeframeToggle";
 import { getSecurity, historyForTimeframe, HOLDINGS, changeOverTimeframe } from "@/lib/mock-data";
+import { securityOutlook } from "@/lib/outlook";
 import { formatCompactNumber, formatCurrency, formatDate, formatPct } from "@/lib/format";
 import type { NewsItem, Security, Timeframe } from "@/lib/types";
 import { useAnnouncePage } from "@/lib/page-context";
@@ -92,6 +93,7 @@ export default function SecurityDetailPage({
   const positive = security.changeDay >= 0;
   const hasNarrative = Boolean(security.description) || security.catalystsUp.length > 0;
   const owned = sharesOwned(security.ticker);
+  const outlook = securityOutlook(security);
 
   return (
     <div className="mx-auto max-w-4xl space-y-5">
@@ -240,6 +242,51 @@ export default function SecurityDetailPage({
             </>
           )}
         </dl>
+      </Card>
+
+      {/* Projected outlook with risk band */}
+      <Card>
+        <CardHeader
+          title="Projected 1-year outlook"
+          subtitle="A plain illustration from typical history — not a guarantee"
+        />
+        <div className="flex flex-wrap items-end gap-x-6 gap-y-2">
+          <div>
+            <p className="text-xs text-text-muted">Central projection</p>
+            <p className="stat-num text-3xl font-medium text-text-primary">
+              {formatPct(outlook.expectedPct, { showSign: true, digits: 1 })}
+            </p>
+          </div>
+          <div>
+            <p className="text-xs text-text-muted">Likely range ({outlook.tier} risk)</p>
+            <p className="text-lg font-semibold text-text-primary tabular-nums">
+              {formatPct(outlook.lowPct, { showSign: true, digits: 0 })} to{" "}
+              {formatPct(outlook.highPct, { showSign: true, digits: 0 })}
+            </p>
+          </div>
+        </div>
+
+        {/* range bar */}
+        <div className="mt-4">
+          <div className="relative h-2 rounded-full bg-gradient-to-r from-status-critical/40 via-border-strong to-status-good/40">
+            <div
+              className="absolute top-1/2 h-3.5 w-0.5 -translate-y-1/2 rounded bg-text-primary"
+              style={{ left: "50%" }}
+            />
+          </div>
+          <div className="mt-1 flex justify-between text-[11px] text-text-muted">
+            <span>Worse year</span>
+            <span>Expected</span>
+            <span>Better year</span>
+          </div>
+        </div>
+
+        <p className="mt-4 text-xs leading-relaxed text-text-secondary">
+          Higher-return investments come with wider swings. Most one-year outcomes for a{" "}
+          {outlook.tier.toLowerCase()}-risk holding like this have landed inside this range, but any
+          single year can fall outside it — a real loss is always possible. This is projected from
+          past behavior, not a promise about the future.
+        </p>
       </Card>
 
       {/* AI summary module */}

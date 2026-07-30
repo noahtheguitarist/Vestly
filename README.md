@@ -62,6 +62,26 @@ exclusively by the `/api/market/*` routes), so it never reaches the browser.
 All data lives in `src/lib/mock-data.ts` (deterministic, seeded — same numbers every load) and a
 few localStorage-backed stores (`src/lib/*-store.ts`) for anything the user edits in the UI.
 
+## Deploying to Vercel
+
+This is a standard Next.js app, so Vercel builds it with no extra config.
+
+1. **Push to GitHub.** Create an empty repo on github.com, then from this folder:
+   ```bash
+   git remote add origin https://github.com/<you>/<repo>.git
+   git push -u origin main
+   ```
+2. **Import into Vercel.** At [vercel.com/new](https://vercel.com/new), pick the repo and click
+   Deploy. Vercel auto-detects Next.js — no build settings to change.
+3. **Add environment variables** in the Vercel project (Settings → Environment Variables), the same
+   two keys used locally:
+   - `POLYGON_API_KEY` — live market data (falls back to sample data if omitted)
+   - `ANTHROPIC_API_KEY` — the AI chat and AI news breakdowns (graceful fallback if omitted)
+   Redeploy after adding them.
+
+After that, every `git push` to `main` auto-deploys. Secrets live only in Vercel's env settings and
+`.env.local` (git-ignored) — they're never committed.
+
 ## Stack
 
 Next.js 16 (App Router) · TypeScript · Tailwind CSS v4 · Recharts · `@anthropic-ai/sdk`
