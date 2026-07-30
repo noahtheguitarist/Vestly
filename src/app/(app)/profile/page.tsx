@@ -167,6 +167,30 @@ export default function ProfilePage() {
       </Card>
 
       <Card>
+        <CardHeader
+          title="Weekly email preview"
+          subtitle="What lands in your inbox each week — portfolio, benchmark, and your goal. No upsell."
+          action={
+            <a
+              href="/api/email/preview"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-xs font-medium text-brand hover:underline"
+            >
+              Open full size
+            </a>
+          }
+        />
+        <div className="overflow-hidden rounded-xl border border-border-strong">
+          <iframe
+            src="/api/email/preview"
+            title="Weekly email preview"
+            className="h-[520px] w-full bg-white"
+          />
+        </div>
+      </Card>
+
+      <Card>
         <CardHeader title="Linked accounts" />
         <div className="flex items-center justify-between rounded-xl border border-dashed border-border-strong p-3.5">
           <div className="flex items-center gap-2 text-text-muted">
