@@ -33,7 +33,7 @@ export interface PaperAccount {
 export interface TradeEvent {
   id: string;
   time: number;
-  side: "buy" | "sell" | "short" | "cover" | "stop";
+  side: "buy" | "sell" | "short" | "cover" | "stop" | "switch";
   shares: number;
   price: number;
   reason: string;

@@ -8,6 +8,7 @@ import { useAnnouncePage } from "@/lib/page-context";
 import { STRATEGIES, strategyById, signalAt, indicatorReadout, recommendStrategy, type Bar } from "@/lib/trading/strategies";
 import { splitAllocation } from "@/lib/trading/allocation";
 import { newAccount, stepEngine, equity, type PaperAccount, type TradeEvent, type TradeRules, type Position } from "@/lib/trading/engine";
+import { Sparkline } from "@/components/charts/Sparkline";
 import { useIntake } from "@/lib/intake-store";
 import { useProfile } from "@/lib/profile-store";
 
@@ -70,6 +71,8 @@ export default function TradePage() {
   const [showStrategies, setShowStrategies] = useState(false);
   const [activeTicker, setActiveTicker] = useState("—");
   const [universe, setUniverse] = useState<string[]>([]);
+  const [equitySeries, setEquitySeries] = useState<number[]>([]);
+  const equityHistRef = useRef<number[]>([]);
 
   const barsByTickerRef = useRef<Record<string, Bar[]>>({});
   const activeRef = useRef("");
@@ -109,8 +112,23 @@ export default function TradePage() {
       }
     }
     if (best !== activeRef.current) {
+      const from = activeRef.current;
       activeRef.current = best;
       setActiveTicker(best);
+      setTrades((prev) =>
+        [
+          {
+            id: `${Date.now()}-sw`,
+            time: Date.now(),
+            side: "switch" as const,
+            shares: 0,
+            price: 0,
+            ticker: best,
+            reason: `${from} went quiet — ${best} has more movement to trade`,
+          },
+          ...prev,
+        ].slice(0, 60),
+      );
     }
   }
 
@@ -140,6 +158,8 @@ export default function TradePage() {
     acctRef.current = next;
     setAccount(next);
     setIdx(i);
+    equityHistRef.current.push(equity(next, price));
+    setEquitySeries(equityHistRef.current.slice(-140));
     if (trade) {
       trade.barIndex = i;
       trade.ticker = activeRef.current;
@@ -190,6 +210,8 @@ export default function TradePage() {
       setAccount(acctRef.current);
       setTrades([]);
       setIdx(WARMUP);
+      equityHistRef.current = [dayCapital];
+      setEquitySeries([dayCapital]);
       runTimer();
     } catch {
       /* leave stopped */
@@ -269,6 +291,11 @@ export default function TradePage() {
                 {eqChange >= 0 ? "+" : ""}
                 {formatCurrency(eqChange)} ({eqChangePct.toFixed(2)}%) this session
               </p>
+            )}
+            {equitySeries.length > 2 && (
+              <span className="mt-1 block">
+                <Sparkline data={equitySeries} positive={eqChange >= 0} idKey="dt-equity" width={180} height={40} />
+              </span>
             )}
             <p className="mt-1 text-xs text-text-muted">
               {formatCurrency(dayCapital)} allocated · {formatCurrency(rules.maxPositionValue)}/trade ·{" "}
@@ -416,17 +443,20 @@ export default function TradePage() {
                     className={`w-14 shrink-0 rounded-full px-2 py-0.5 text-center text-[11px] font-bold uppercase ${
                       t.side === "buy" || t.side === "cover"
                         ? "bg-status-good/15 text-status-good"
-                        : t.side === "stop"
-                          ? "bg-status-warning/15 text-status-warning"
-                          : "bg-status-critical/15 text-status-critical"
+                        : t.side === "switch"
+                          ? "bg-brand/15 text-brand"
+                          : t.side === "stop"
+                            ? "bg-status-warning/15 text-status-warning"
+                            : "bg-status-critical/15 text-status-critical"
                     }`}
                   >
                     {t.side}
                   </span>
                   <span className="min-w-0 flex-1">
                     <span className="block text-text-primary">
-                      {t.ticker ? `${t.ticker} · ` : ""}
-                      {t.shares.toFixed(2)} sh @ {formatCurrency(t.price, { maxFractionDigits: 2 })}
+                      {t.side === "switch"
+                        ? `Now trading ${t.ticker}`
+                        : `${t.ticker ? `${t.ticker} · ` : ""}${t.shares.toFixed(2)} sh @ ${formatCurrency(t.price, { maxFractionDigits: 2 })}`}
                     </span>
                     <span className="block text-[11px] text-text-muted">{t.reason}</span>
                   </span>
@@ -528,7 +558,7 @@ function RRChart({ bars, idx, position, trades }: { bars: Bar[]; idx: number; po
 
         {/* Trade entry markers */}
         {trades
-          .filter((t) => t.barIndex !== undefined && t.barIndex >= start && t.barIndex <= idx)
+          .filter((t) => t.side !== "switch" && t.price > 0 && t.barIndex !== undefined && t.barIndex >= start && t.barIndex <= idx)
           .map((t) => {
             const k = (t.barIndex as number) - start;
             const x = k * slot + slot / 2;
