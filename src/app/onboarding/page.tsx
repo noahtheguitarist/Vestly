@@ -1,8 +1,8 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { ShieldCheck, TrendingUp, MessageCircle, CheckCircle2, ArrowRight } from "lucide-react";
+import { ShieldCheck, TrendingUp, MessageCircle, CheckCircle2, ArrowRight, Loader2, Sparkles } from "lucide-react";
 import { IntakeForm } from "@/components/finances/IntakeForm";
 import {
   FINANCIAL_INTAKE,
@@ -13,7 +13,25 @@ import {
 } from "@/lib/mock-data";
 import { computeRiskScore } from "@/lib/risk-scoring";
 import { formatCurrency } from "@/lib/format";
-import type { FinancialIntake } from "@/lib/types";
+import type { FinancialIntake, SecurityType } from "@/lib/types";
+
+interface RecPick {
+  ticker: string;
+  name: string;
+  assetClass: string;
+  allocationPct: number;
+  price: number;
+  live: boolean;
+  shares: number;
+  dollarAmount: number;
+  why: string;
+}
+
+function pickType(assetClass: string): SecurityType {
+  if (assetClass === "Bonds") return "bond";
+  if (assetClass === "Individual") return "stock";
+  return "fund";
+}
 
 const STEPS = ["Welcome", "Your finances", "Your plan", "Ready"] as const;
 
@@ -29,6 +47,33 @@ export default function OnboardingPage() {
   const monthlyLeftover =
     intake.monthlyIncome - intake.fixedMonthlyExpenses - intake.monthlyAlreadyInvested;
 
+  // The lump the recommendation allocates: money the user already has to invest, or an
+  // illustrative starter. Recommendations are only shown when they're actually ready to invest.
+  const pool = Math.max(intake.existingInvestmentsValue || 0, 10000);
+  const blocked = reasons.length > 0;
+  const [recs, setRecs] = useState<RecPick[]>([]);
+  const [recsLoading, setRecsLoading] = useState(false);
+
+  useEffect(() => {
+    // Only fetch when viewing the plan step and the user is ready to invest.
+    // Don't clear recs when leaving step 2 — finish() still needs them.
+    if (step !== 2 || blocked) return;
+    let cancelled = false;
+    setRecsLoading(true);
+    fetch(`/api/recommend?risk=${riskScore}&amount=${pool}`)
+      .then((r) => r.json())
+      .then((d) => {
+        if (!cancelled) setRecs(d.picks ?? []);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setRecsLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [step, blocked, riskScore, pool]);
+
   function finish() {
     try {
       localStorage.setItem("ia-financial-intake", JSON.stringify(intake));
@@ -41,6 +86,27 @@ export default function OnboardingPage() {
           onboardingComplete: true,
         }),
       );
+      // Start the portfolio fresh — from the user's own recommended picks, not demo holdings.
+      if (!blocked && recs.length > 0) {
+        const holdings = recs.map((p) => ({
+          ticker: p.ticker,
+          name: p.name,
+          type: pickType(p.assetClass),
+          shares: p.shares,
+          costBasis: p.price,
+          lastPrice: p.price,
+          addedAt: new Date().toISOString(),
+          whyRecommended: p.why,
+        }));
+        const invested = recs.reduce((s, p) => s + p.dollarAmount, 0);
+        localStorage.setItem(
+          "ia-portfolio",
+          JSON.stringify({ cash: Math.max(0, pool - invested), holdings }),
+        );
+      } else {
+        // Not ready to invest yet — start with cash, no holdings.
+        localStorage.setItem("ia-portfolio", JSON.stringify({ cash: pool, holdings: [] }));
+      }
     } catch {
       // non-critical for a prototype
     }
@@ -184,6 +250,58 @@ export default function OnboardingPage() {
             You have {formatCurrency(Math.max(0, monthlyLeftover))} left over each month after fixed
             expenses and current contributions.
           </p>
+
+          {/* Recommended starting portfolio */}
+          {blocked ? (
+            <div className="rounded-2xl border border-status-warning/30 bg-status-warning/5 p-4">
+              <p className="text-sm font-semibold text-text-primary">First things first</p>
+              <p className="mt-1 text-xs text-text-secondary">
+                We&apos;re not going to recommend investments yet — building your emergency fund and
+                clearing high-interest debt comes first. Once that&apos;s handled, we&apos;ll suggest a
+                specific portfolio tailored to you.
+              </p>
+            </div>
+          ) : (
+            <div className="rounded-2xl border border-border-strong bg-surface-raised p-4">
+              <div className="mb-2 flex items-center gap-2">
+                <Sparkles size={15} className="text-accent-amber" />
+                <p className="text-sm font-semibold text-text-primary">
+                  A starting portfolio for you — {formatCurrency(pool)}
+                </p>
+              </div>
+              {recsLoading ? (
+                <div className="flex items-center gap-2 py-4 text-sm text-text-muted">
+                  <Loader2 size={15} className="animate-spin" /> Building your recommendation…
+                </div>
+              ) : (
+                <div className="divide-y divide-border">
+                  {recs.map((p) => (
+                    <div key={p.ticker} className="flex items-center gap-3 py-2">
+                      <span className="w-14 text-sm font-semibold text-text-primary">{p.ticker}</span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-xs text-text-secondary">{p.name}</span>
+                        <span className="block text-[11px] text-text-muted">{p.why}</span>
+                      </span>
+                      <span className="shrink-0 text-right">
+                        <span className="block text-sm font-medium text-text-primary tabular-nums">
+                          {p.allocationPct}%
+                        </span>
+                        <span className="block text-[11px] text-text-muted tabular-nums">
+                          {formatCurrency(p.dollarAmount)}
+                        </span>
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+              <p className="mt-2 text-[11px] text-text-muted">
+                {recs.some((p) => p.live) ? "Live prices" : "Reference prices"} · diversified for your
+                {" "}
+                {riskLabelForScore(riskScore).toLowerCase()} profile. Adding these sets up your
+                portfolio (paper — no real money).
+              </p>
+            </div>
+          )}
 
           <div className="flex gap-2">
             <button onClick={() => setStep(1)} className="flex-1 rounded-full border border-border-strong py-2.5 text-sm font-medium text-text-secondary hover:bg-surface">

@@ -97,6 +97,15 @@ export async function pgQuote(ticker: string): Promise<Quote | null> {
   };
 }
 
+/** Previous close via the aggregates endpoint — works on plans without real-time snapshots. */
+export async function pgPrevClose(ticker: string): Promise<number | null> {
+  const data = await pg<{ results?: Array<{ c?: number }> }>(
+    `/v2/aggs/ticker/${ticker.toUpperCase()}/prev`,
+    { adjusted: "true" },
+  );
+  return data?.results?.[0]?.c ?? null;
+}
+
 /** Batch quotes for many tickers in a single request (used to enrich search results). */
 export async function pgQuotesMany(tickers: string[]): Promise<Map<string, Quote>> {
   const out = new Map<string, Quote>();

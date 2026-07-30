@@ -16,6 +16,8 @@ import {
   pgDailyHistory,
   pgBuildSecurity,
   pgNews,
+  pgDetails,
+  pgPrevClose,
   quoteFromHistory,
 } from "./polygon";
 
@@ -118,6 +120,37 @@ export async function resolveSecurity(
   }
 
   if (mock) return { source: "sample", security: mock };
+  return null;
+}
+
+/** A single live price for a ticker (previous close) — one call, or null. */
+export async function livePrice(ticker: string): Promise<number | null> {
+  if (isLiveEnabled()) {
+    const prev = await pgPrevClose(ticker);
+    if (prev) return prev;
+  }
+  return getMockSecurity(ticker)?.price ?? null;
+}
+
+/** Lightweight name + price + type for a ticker (for recommendations). Live when possible,
+ *  curated sample data otherwise. Cheaper than resolveSecurity — no history. */
+export async function quickSecurity(
+  ticker: string,
+): Promise<{ ticker: string; name: string; type: SecurityType; price: number } | null> {
+  const mock = getMockSecurity(ticker);
+  if (isLiveEnabled()) {
+    const [details, prev] = await Promise.all([pgDetails(ticker), pgPrevClose(ticker)]);
+    const price = prev ?? mock?.price ?? 0;
+    if (price) {
+      return {
+        ticker: ticker.toUpperCase(),
+        name: details?.name ?? mock?.name ?? ticker.toUpperCase(),
+        type: details?.type ?? mock?.type ?? "stock",
+        price,
+      };
+    }
+  }
+  if (mock) return { ticker: mock.ticker, name: mock.name, type: mock.type, price: mock.price };
   return null;
 }
 
