@@ -12,6 +12,8 @@ import {
   emergencyFundTarget,
 } from "@/lib/mock-data";
 import { computeRiskScore } from "@/lib/risk-scoring";
+import { splitAllocation } from "@/lib/trading/allocation";
+import { recommendStrategy, strategyById } from "@/lib/trading/strategies";
 import { formatCurrency } from "@/lib/format";
 import type { FinancialIntake, SecurityType } from "@/lib/types";
 
@@ -51,6 +53,8 @@ export default function OnboardingPage() {
   // illustrative starter. Recommendations are only shown when they're actually ready to invest.
   const pool = Math.max(intake.existingInvestmentsValue || 0, 10000);
   const blocked = reasons.length > 0;
+  const split = splitAllocation(pool, riskScore);
+  const dtStrategy = recommendStrategy(intake.monthlyIncome);
   const [recs, setRecs] = useState<RecPick[]>([]);
   const [recsLoading, setRecsLoading] = useState(false);
 
@@ -60,7 +64,7 @@ export default function OnboardingPage() {
     if (step !== 2 || blocked) return;
     let cancelled = false;
     setRecsLoading(true);
-    fetch(`/api/recommend?risk=${riskScore}&amount=${pool}`)
+    fetch(`/api/recommend?risk=${riskScore}&amount=${split.longTerm}`)
       .then((r) => r.json())
       .then((d) => {
         if (!cancelled) setRecs(d.picks ?? []);
@@ -104,13 +108,19 @@ export default function OnboardingPage() {
             })),
           }),
         );
+        localStorage.setItem(
+          "ia-daytrading",
+          JSON.stringify({ capital: split.dayTrading, strategyId: dtStrategy.id }),
+        );
       } else {
         localStorage.removeItem("ia-plan");
+        localStorage.removeItem("ia-daytrading");
       }
     } catch {
       // non-critical for a prototype
     }
-    router.push("/dashboard");
+    // Day trading is the main page.
+    router.push("/trade");
   }
 
   return (
@@ -251,6 +261,24 @@ export default function OnboardingPage() {
             expenses and current contributions.
           </p>
 
+          {/* Day-trading vs long-term split */}
+          {!blocked && (
+            <div className="grid grid-cols-2 gap-3">
+              <div className="rounded-2xl border border-brand/25 bg-brand/5 p-4">
+                <p className="text-[11px] font-medium uppercase tracking-wide text-brand">Long-term investing</p>
+                <p className="stat-num mt-1 text-2xl font-medium text-text-primary">{formatCurrency(split.longTerm)}</p>
+                <p className="text-xs text-text-muted">{100 - split.dayTradingPct}% · steady &amp; diversified</p>
+              </div>
+              <div className="rounded-2xl border border-accent-amber/30 bg-accent-amber-soft/40 p-4">
+                <p className="text-[11px] font-medium uppercase tracking-wide text-accent-amber">Automated day trading</p>
+                <p className="stat-num mt-1 text-2xl font-medium text-text-primary">{formatCurrency(split.dayTrading)}</p>
+                <p className="text-xs text-text-muted">
+                  {split.dayTradingPct}% · {strategyById(dtStrategy.id).name}
+                </p>
+              </div>
+            </div>
+          )}
+
           {/* Recommended starting portfolio */}
           {blocked ? (
             <div className="rounded-2xl border border-status-warning/30 bg-status-warning/5 p-4">
@@ -266,7 +294,7 @@ export default function OnboardingPage() {
               <div className="mb-2 flex items-center gap-2">
                 <Sparkles size={15} className="text-accent-amber" />
                 <p className="text-sm font-semibold text-text-primary">
-                  Your recommended allocation
+                  Your long-term stocks · {formatCurrency(split.longTerm)}
                 </p>
               </div>
               {recsLoading ? (
