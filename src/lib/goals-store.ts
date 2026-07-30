@@ -31,8 +31,14 @@ export function useGoals() {
 
   const add = useCallback((g: Goal) => setGoals((prev) => write([...prev, g])), []);
   const remove = useCallback((id: string) => setGoals((prev) => write(prev.filter((x) => x.id !== id))), []);
+  // Earmark a dollar amount of the portfolio toward a goal (real allocation).
+  const allocate = useCallback(
+    (id: string, amount: number) =>
+      setGoals((prev) => write(prev.map((g) => (g.id === id ? { ...g, currentAmount: Math.max(0, amount) } : g)))),
+    [],
+  );
 
-  return { goals, loaded, add, remove };
+  return { goals, loaded, add, remove, allocate };
 }
 
 export function horizonLabel(years: number): string {

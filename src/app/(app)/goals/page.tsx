@@ -7,15 +7,24 @@ import { formatCurrency, formatDate } from "@/lib/format";
 import { useAnnouncePage } from "@/lib/page-context";
 import { useGoals, makeGoal, recommendedGoals, horizonLabel } from "@/lib/goals-store";
 import { useIntake } from "@/lib/intake-store";
+import { usePortfolio, totalValue } from "@/lib/portfolio-store";
 import type { Goal } from "@/lib/types";
 
 export default function GoalsPage() {
   useAnnouncePage("Goals");
   const { goals, loaded, add, remove } = useGoals();
   const { intake } = useIntake();
+  const { data: portfolio } = usePortfolio();
   const [showForm, setShowForm] = useState(false);
 
   const recs = useMemo(() => recommendedGoals(intake, goals), [intake, goals]);
+
+  // Real allocation: split the actual portfolio value across goals, weighted by target size.
+  const portfolioValue = totalValue(portfolio);
+  const sumTargets = goals.reduce((s, g) => s + g.targetAmount, 0);
+  const allocatedFor = (g: Goal) =>
+    sumTargets > 0 ? Math.min(g.targetAmount, (portfolioValue * g.targetAmount) / sumTargets) : 0;
+  const totalAllocated = goals.reduce((s, g) => s + allocatedFor(g), 0);
 
   if (!loaded) return null;
 
@@ -37,10 +46,30 @@ export default function GoalsPage() {
         </button>
       </div>
 
+      {/* Allocation summary — how the real portfolio is split across goals */}
+      {goals.length > 0 && (
+        <div className="rounded-2xl border border-border-strong bg-surface-raised p-4">
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <p className="text-sm font-semibold text-text-primary">
+              Your {formatCurrency(portfolioValue)} portfolio, allocated across goals
+            </p>
+            <p className="text-xs text-text-muted">
+              {formatCurrency(totalAllocated)} earmarked · {formatCurrency(Math.max(0, portfolioValue - totalAllocated))} unallocated
+            </p>
+          </div>
+          <p className="mt-1 text-xs text-text-secondary">
+            {portfolioValue > 0
+              ? "Each goal's progress is its share of your actual holdings, weighted by target size — so it moves as your portfolio does."
+              : "Once you invest, your portfolio is split across these goals automatically."}
+          </p>
+        </div>
+      )}
+
       {/* My goals */}
       <div className="grid gap-4 sm:grid-cols-2">
         {goals.map((g) => {
-          const pct = g.targetAmount > 0 ? Math.min(100, (g.currentAmount / g.targetAmount) * 100) : 0;
+          const allocated = allocatedFor(g);
+          const pct = g.targetAmount > 0 ? Math.min(100, (allocated / g.targetAmount) * 100) : 0;
           return (
             <Card key={g.id}>
               <div className="mb-2 flex items-start justify-between gap-2">
@@ -68,14 +97,10 @@ export default function GoalsPage() {
                 <div className="h-full rounded-full bg-brand transition-all" style={{ width: `${pct}%` }} />
               </div>
               <div className="mt-2 flex justify-between text-xs">
-                <span className="text-text-secondary">{formatCurrency(g.currentAmount)}</span>
+                <span className="text-text-secondary">{formatCurrency(allocated)} allocated</span>
                 <span className="text-text-muted">of {formatCurrency(g.targetAmount)}</span>
               </div>
               <p className="mt-1 text-xs font-medium text-brand">{pct.toFixed(0)}% of the way there</p>
-
-              {g.linkedHoldingTickers.length > 0 && (
-                <p className="mt-2 text-[11px] text-text-muted">Funded by: {g.linkedHoldingTickers.join(", ")}</p>
-              )}
             </Card>
           );
         })}
