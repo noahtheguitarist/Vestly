@@ -13,7 +13,6 @@ import { Sparkline } from "@/components/charts/Sparkline";
 import { DashboardNews } from "@/components/news/DashboardNews";
 import {
   ACTIVITY_FEED,
-  USER_PROFILE,
   changeOverTimeframe,
   getSecurity,
   historyForTimeframe,
@@ -21,6 +20,7 @@ import {
   safeToInvest,
   FINANCIAL_INTAKE,
 } from "@/lib/mock-data";
+import { useProfile } from "@/lib/profile-store";
 import {
   usePortfolio,
   totalValue,
@@ -42,6 +42,7 @@ export default function DashboardPage() {
   useEffect(() => setMounted(true), []);
 
   const { data: portfolio } = usePortfolio();
+  const { profile } = useProfile();
   const totalPortfolio = totalValue(portfolio);
   const investedValue = holdingsValue(portfolio);
 
@@ -141,7 +142,7 @@ export default function DashboardPage() {
               </Link>
             }
           />
-          <RiskSlider value={USER_PROFILE.riskScore} />
+          <RiskSlider value={profile.riskScore} />
         </Card>
 
         {/* Allocation breakdown */}
