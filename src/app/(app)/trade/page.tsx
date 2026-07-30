@@ -5,7 +5,7 @@ import { Pause, Play, RotateCcw, Loader2, TriangleAlert, ShieldCheck, Bot, Chevr
 import { Card, CardHeader } from "@/components/ui/Card";
 import { formatCurrency } from "@/lib/format";
 import { useAnnouncePage } from "@/lib/page-context";
-import { STRATEGIES, strategyById, signalAt, indicatorReadout, recommendStrategy } from "@/lib/trading/strategies";
+import { STRATEGIES, strategyById, signalAt, indicatorReadout, recommendStrategy, type Bar } from "@/lib/trading/strategies";
 import { splitAllocation } from "@/lib/trading/allocation";
 import { newAccount, stepEngine, equity, type PaperAccount, type TradeEvent, type TradeRules } from "@/lib/trading/engine";
 import { useIntake } from "@/lib/intake-store";
@@ -56,7 +56,7 @@ export default function TradePage() {
   const [source, setSource] = useState<"live" | "sample">("sample");
   const [showStrategies, setShowStrategies] = useState(false);
 
-  const closesRef = useRef<number[]>([]);
+  const barsRef = useRef<Bar[]>([]);
   const iRef = useRef(0);
   const acctRef = useRef<PaperAccount | null>(null);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -77,16 +77,16 @@ export default function TradePage() {
   }
 
   function tick() {
-    const closes = closesRef.current;
-    if (iRef.current >= closes.length - 1) {
+    const bars = barsRef.current;
+    if (iRef.current >= bars.length - 1) {
       clearTimer();
       setRunning(false);
       return;
     }
     iRef.current += 1;
     const i = iRef.current;
-    const price = closes[i];
-    const sig = signalAt(strategyRef.current, closes, i);
+    const price = bars[i].c;
+    const sig = signalAt(strategyRef.current, bars, i);
     const acct = acctRef.current;
     if (!acct) return;
     const { account: next, trade } = stepEngine(acct, price, sig, rulesRef.current);
@@ -111,13 +111,13 @@ export default function TradePage() {
     try {
       const res = await fetch(`/api/market/intraday?ticker=${TICKER}`);
       const data = await res.json();
-      const closes: number[] = (data.bars ?? []).map((b: { c: number }) => b.c);
-      if (closes.length < WARMUP + 5) {
+      const bars: Bar[] = data.bars ?? [];
+      if (bars.length < WARMUP + 5) {
         setLoading(false);
         return;
       }
       setSource(data.source === "live" ? "live" : "sample");
-      closesRef.current = closes;
+      barsRef.current = bars;
       iRef.current = WARMUP;
       acctRef.current = newAccount(dayCapital);
       setAccount(acctRef.current);
@@ -140,11 +140,11 @@ export default function TradePage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const price = account && closesRef.current.length ? closesRef.current[idx] : 0;
+  const price = account && barsRef.current.length ? barsRef.current[idx].c : 0;
   const eq = account ? equity(account, price) : 0;
   const eqChange = account ? eq - account.startingCash : 0;
   const eqChangePct = account && account.startingCash > 0 ? (eqChange / account.startingCash) * 100 : 0;
-  const readout = account ? indicatorReadout(rec.id, closesRef.current, idx) : "";
+  const readout = account ? indicatorReadout(rec.id, barsRef.current, idx) : "";
 
   return (
     <div className="mx-auto max-w-5xl space-y-5">
@@ -155,8 +155,10 @@ export default function TradePage() {
           </h1>
           <p className="mt-1 max-w-2xl text-sm text-text-secondary">
             Vestly picks the strategy, sets the guardrails, and trades {TICKER} for you automatically —
-            you just watch. Paper money only, no real orders. Day trading is high-risk and most active
-            traders underperform a simple index; this is a safe place to learn how it works.
+            going <span className="text-status-good">long</span> or{" "}
+            <span className="text-status-critical">short</span> to aim for gains whether the price rises
+            or falls. Paper money only, no real orders. Day trading is high-risk and most active traders
+            underperform a simple index; this is a safe place to learn how it works.
           </p>
         </div>
         <span
@@ -184,8 +186,8 @@ export default function TradePage() {
               </p>
             )}
             <p className="mt-1 text-xs text-text-muted">
-              {formatCurrency(dayCapital)} allocated · risk caps: {formatCurrency(rules.maxPositionValue)}/trade,{" "}
-              {rules.stopLossPct}% stop, {formatCurrency(rules.dailyLossCap)} daily
+              {formatCurrency(dayCapital)} allocated · {formatCurrency(rules.maxPositionValue)}/trade ·{" "}
+              {rules.stopLossPct}% stop, trails at 1:4 · {formatCurrency(rules.dailyLossCap)} daily cap
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -231,7 +233,7 @@ export default function TradePage() {
         )}
 
         {account ? (
-          <TradeChart closes={closesRef.current} idx={idx} />
+          <TradeChart closes={barsRef.current.map((b) => b.c)} idx={idx} />
         ) : (
           <div className="mt-4 flex h-[160px] items-center justify-center gap-2 text-sm text-text-muted">
             {loading ? (
@@ -253,11 +255,20 @@ export default function TradePage() {
 
         {account && (
           <div className="mt-4 grid grid-cols-3 gap-3 text-center">
-            <Metric label="Cash" value={formatCurrency(account.cash)} />
+            <Metric label="Buying power" value={formatCurrency(account.startingCash + account.realizedPnl)} />
             <Metric
               label="Position"
-              value={account.position ? `${account.position.shares.toFixed(2)} sh` : "—"}
-              sub={account.position ? `@ ${formatCurrency(account.position.avgPrice, { maxFractionDigits: 2 })}` : "flat"}
+              value={
+                account.position
+                  ? `${account.position.side === "long" ? "▲ Long" : "▼ Short"} ${account.position.shares.toFixed(2)}`
+                  : "—"
+              }
+              sub={
+                account.position
+                  ? `@ ${formatCurrency(account.position.avgPrice, { maxFractionDigits: 2 })}${account.position.trailing ? " · trailing" : ""}`
+                  : "flat"
+              }
+              tone={account.position ? (account.position.side === "long" ? "good" : "bad") : undefined}
             />
             <Metric label="Realized P&L" value={formatCurrency(account.realizedPnl)} tone={account.realizedPnl >= 0 ? "good" : "bad"} />
           </div>
@@ -309,8 +320,8 @@ export default function TradePage() {
               {trades.map((t) => (
                 <div key={t.id} className="flex items-center gap-3 text-sm">
                   <span
-                    className={`w-12 shrink-0 rounded-full px-2 py-0.5 text-center text-[11px] font-bold uppercase ${
-                      t.side === "buy"
+                    className={`w-14 shrink-0 rounded-full px-2 py-0.5 text-center text-[11px] font-bold uppercase ${
+                      t.side === "buy" || t.side === "cover"
                         ? "bg-status-good/15 text-status-good"
                         : t.side === "stop"
                           ? "bg-status-warning/15 text-status-warning"

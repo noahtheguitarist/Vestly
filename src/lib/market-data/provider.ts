@@ -157,21 +157,34 @@ export async function quickSecurity(
 
 /** Intraday bars for the day-trading engine. Live 5-min bars when available; otherwise a
  *  synthetic random-walk series (clearly a sample) so the trading sandbox always works. */
-export async function getIntraday(
-  ticker: string,
-): Promise<{ source: DataSource; bars: Array<{ t: number; c: number }> }> {
+export interface Candle {
+  t: number;
+  o: number;
+  h: number;
+  l: number;
+  c: number;
+}
+
+export async function getIntraday(ticker: string): Promise<{ source: DataSource; bars: Candle[] }> {
   if (isLiveEnabled()) {
     const bars = await pgIntraday(ticker);
     if (bars && bars.length > 30) return { source: "live", bars };
   }
+  // Synthetic OHLC random walk so the sandbox always runs.
   const base = getMockSecurity(ticker)?.price ?? 100;
-  const bars: Array<{ t: number; c: number }> = [];
+  const bars: Candle[] = [];
   let p = base;
   const now = Date.now();
   const n = 300;
   for (let i = 0; i < n; i++) {
+    const o = p;
     p = Math.max(1, p * (1 + (Math.random() - 0.5) * 0.006));
-    bars.push({ t: now - (n - i) * 5 * 60_000, c: Math.round(p * 100) / 100 });
+    const c = p;
+    const wick = Math.abs(c - o) + p * 0.001;
+    const h = Math.max(o, c) + Math.random() * wick;
+    const l = Math.min(o, c) - Math.random() * wick;
+    const round = (x: number) => Math.round(x * 100) / 100;
+    bars.push({ t: now - (n - i) * 5 * 60_000, o: round(o), h: round(h), l: round(l), c: round(c) });
   }
   return { source: "sample", bars };
 }

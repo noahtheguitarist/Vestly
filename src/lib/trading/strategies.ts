@@ -1,56 +1,56 @@
-// Layer 2 — strategy engine. Pure functions: given a price series, emit a buy/sell/hold
-// signal. Vestly auto-selects the strategy for the user; these stay explainable so we can
-// tell the user, in plain language, what their bot is doing and why.
+// Layer 2 — strategy engine. Signals are computed on OHLC candles and can go BOTH ways
+// (long or short), so the bot can profit whether the stock rises or falls. Strategies are
+// beginner-explainable versions of the price-action ideas real day traders use.
 
-export type Signal = "buy" | "sell" | "hold";
+export interface Bar {
+  t: number;
+  o: number;
+  h: number;
+  l: number;
+  c: number;
+}
+
+export type Signal = "long" | "short" | "hold";
 
 export interface Strategy {
   id: string;
   name: string;
-  short: string; // one-liner
-  description: string; // plain-language explanation
+  short: string;
+  description: string;
   style: "Calmer" | "Balanced" | "More active";
 }
 
 export const STRATEGIES: Strategy[] = [
   {
-    id: "meanrev",
-    name: "Mean reversion",
-    short: "Buys dips, sells spikes",
+    id: "trend",
+    name: "Daily-bias trend",
+    short: "Leans with the bigger trend",
     description:
-      "Assumes the price tends to drift back toward its recent average. It buys when the price falls unusually far below that average and sells when it stretches above it. Calmer and fewer trades — a gentle place to start.",
+      "First reads the broader trend to set a daily bias (lean long or short), then rides moves in that direction and steps aside against it. Calmer — it avoids fighting the tide.",
     style: "Calmer",
   },
   {
-    id: "rsi",
-    name: "RSI reversal",
-    short: "Buys oversold, sells overbought",
+    id: "reversal",
+    name: "Key reversal levels",
+    short: "Fades over-extended moves",
     description:
-      "Uses the RSI momentum gauge: it buys when a stock looks oversold (RSI below 30) and sells when it looks overbought (RSI above 70). Bets on short-term bounces back toward normal.",
-    style: "Calmer",
-  },
-  {
-    id: "sma",
-    name: "Moving-average crossover",
-    short: "Follows the trend",
-    description:
-      "Buys when a fast average of the price crosses above a slower one (momentum turning up) and sells when it crosses back below. A classic trend-follower — steadier, catches sustained moves.",
+      "After the price runs unusually far in one direction, it bets on a bounce the other way — buying sharp dips and shorting sharp spikes back toward the average.",
     style: "Balanced",
   },
   {
-    id: "macd",
-    name: "MACD trend",
-    short: "Trades momentum shifts",
+    id: "choch",
+    name: "Change of Character (CHOCH)",
+    short: "Trades breaks of structure",
     description:
-      "Watches the gap between two moving averages (the MACD). When momentum flips from negative to positive it buys, and sells when it flips back. More responsive than a plain crossover.",
-    style: "Balanced",
+      "Watches market structure for a 'change of character' — a fresh higher-high (go long) or lower-low (go short) that breaks the recent range, signalling momentum may be flipping into a new trend.",
+    style: "More active",
   },
   {
-    id: "momentum",
-    name: "Momentum",
-    short: "Rides fast movers",
+    id: "fvg",
+    name: "Fair Value Gaps",
+    short: "Trades price imbalances",
     description:
-      "Measures how fast the price is rising or falling over the last several bars and trades in that direction once the move is strong enough. The most active — more trades, bigger swings.",
+      "Looks for a Fair Value Gap — a three-candle imbalance where price moved so fast it left a gap. It enters in the gap's direction (long or short), expecting price to fill the gap and continue.",
     style: "More active",
   },
 ];
@@ -61,14 +61,14 @@ export function strategyById(id: string): Strategy {
 
 // ---- indicators ----
 
-export function sma(v: number[], period: number, end: number): number | null {
+function sma(v: number[], period: number, end: number): number | null {
   if (end + 1 < period) return null;
   let sum = 0;
   for (let i = end - period + 1; i <= end; i++) sum += v[i];
   return sum / period;
 }
 
-export function stddev(v: number[], period: number, end: number): number | null {
+function stddev(v: number[], period: number, end: number): number | null {
   const mean = sma(v, period, end);
   if (mean == null) return null;
   let s = 0;
@@ -76,149 +76,113 @@ export function stddev(v: number[], period: number, end: number): number | null 
   return Math.sqrt(s / period);
 }
 
-export function rsi(v: number[], period: number, end: number): number | null {
-  if (end < period) return null;
-  let gain = 0;
-  let loss = 0;
-  for (let i = end - period + 1; i <= end; i++) {
-    const d = v[i] - v[i - 1];
-    if (d >= 0) gain += d;
-    else loss -= d;
-  }
-  const avgLoss = loss / period;
-  if (avgLoss === 0) return 100;
-  return 100 - 100 / (1 + gain / period / avgLoss);
+function swingHigh(bars: Bar[], lookback: number, end: number): number {
+  let hi = -Infinity;
+  for (let j = Math.max(0, end - lookback); j < end; j++) hi = Math.max(hi, bars[j].h);
+  return hi;
+}
+function swingLow(bars: Bar[], lookback: number, end: number): number {
+  let lo = Infinity;
+  for (let j = Math.max(0, end - lookback); j < end; j++) lo = Math.min(lo, bars[j].l);
+  return lo;
 }
 
-export function ema(v: number[], period: number, end: number): number | null {
-  if (end + 1 < period) return null;
-  const k = 2 / (period + 1);
-  let e = sma(v, period, period - 1)!;
-  for (let i = period; i <= end; i++) e = v[i] * k + e * (1 - k);
-  return e;
+// Daily bias: is price above or below its longer-run average? Gates trade direction.
+function biasAt(closes: number[], i: number): "long" | "short" | "neutral" {
+  const m = sma(closes, 50, i);
+  if (m == null) return "neutral";
+  return closes[i] > m ? "long" : "short";
 }
 
 // ---- signals ----
 
-const FAST = 5;
-const SLOW = 20;
+export function signalAt(id: string, bars: Bar[], i: number): Signal {
+  if (i < 30) return "hold";
+  const closes = bars.slice(0, i + 1).map((b) => b.c);
+  const bias = biasAt(closes, i);
 
-export function signalAt(strategyId: string, closes: number[], i: number): Signal {
-  if (i < 2) return "hold";
-
-  if (strategyId === "sma") {
-    const f = sma(closes, FAST, i);
-    const s = sma(closes, SLOW, i);
-    const fp = sma(closes, FAST, i - 1);
-    const sp = sma(closes, SLOW, i - 1);
+  if (id === "trend") {
+    const f = sma(closes, 5, i);
+    const s = sma(closes, 20, i);
+    const fp = sma(closes, 5, i - 1);
+    const sp = sma(closes, 20, i - 1);
     if (f == null || s == null || fp == null || sp == null) return "hold";
-    if (fp <= sp && f > s) return "buy";
-    if (fp >= sp && f < s) return "sell";
+    if (fp <= sp && f > s && bias !== "short") return "long";
+    if (fp >= sp && f < s && bias !== "long") return "short";
     return "hold";
   }
 
-  if (strategyId === "rsi") {
-    const r = rsi(closes, 14, i);
-    if (r == null) return "hold";
-    if (r < 30) return "buy";
-    if (r > 70) return "sell";
-    return "hold";
-  }
-
-  if (strategyId === "meanrev") {
-    const mean = sma(closes, SLOW, i);
-    const sd = stddev(closes, SLOW, i);
+  if (id === "reversal") {
+    const mean = sma(closes, 20, i);
+    const sd = stddev(closes, 20, i);
     if (mean == null || sd == null || sd === 0) return "hold";
     const z = (closes[i] - mean) / sd;
-    if (z < -1.5) return "buy";
-    if (z > 1.2) return "sell";
+    if (z < -1.6) return "long";
+    if (z > 1.6) return "short";
     return "hold";
   }
 
-  if (strategyId === "macd") {
-    const m = macd(closes, i);
-    const mp = macd(closes, i - 1);
-    if (m == null || mp == null) return "hold";
-    if (mp <= 0 && m > 0) return "buy";
-    if (mp >= 0 && m < 0) return "sell";
+  if (id === "choch") {
+    const sh = swingHigh(bars, 12, i);
+    const sl = swingLow(bars, 12, i);
+    if (bars[i].c > sh) return "long"; // bullish change of character
+    if (bars[i].c < sl) return "short"; // bearish change of character
     return "hold";
   }
 
-  if (strategyId === "momentum") {
-    const roc = rateOfChange(closes, 10, i);
-    if (roc == null) return "hold";
-    if (roc > 0.4) return "buy";
-    if (roc < -0.4) return "sell";
+  if (id === "fvg") {
+    // Bullish FVG: candle i-2 high below candle i low (gap up). Bearish: mirror.
+    if (bars[i - 2].h < bars[i].l && bias !== "short") return "long";
+    if (bars[i - 2].l > bars[i].h && bias !== "long") return "short";
     return "hold";
   }
 
   return "hold";
 }
 
-function macd(closes: number[], i: number): number | null {
-  const e12 = ema(closes, 12, i);
-  const e26 = ema(closes, 26, i);
-  if (e12 == null || e26 == null) return null;
-  return e12 - e26;
-}
-
-function rateOfChange(closes: number[], period: number, i: number): number | null {
-  if (i < period) return null;
-  const past = closes[i - period];
-  if (!past) return null;
-  return ((closes[i] - past) / past) * 100;
-}
-
-export function indicatorReadout(strategyId: string, closes: number[], i: number): string {
-  if (strategyId === "sma") {
-    const f = sma(closes, FAST, i);
-    const s = sma(closes, SLOW, i);
-    return f == null || s == null ? "warming up…" : `fast ${f.toFixed(2)} vs slow ${s.toFixed(2)}`;
+export function indicatorReadout(id: string, bars: Bar[], i: number): string {
+  if (i < 30) return "warming up…";
+  const closes = bars.slice(0, i + 1).map((b) => b.c);
+  const bias = biasAt(closes, i);
+  if (id === "trend") {
+    const f = sma(closes, 5, i);
+    const s = sma(closes, 20, i);
+    return f == null || s == null ? "warming up…" : `bias ${bias} · fast ${f.toFixed(2)}/slow ${s.toFixed(2)}`;
   }
-  if (strategyId === "rsi") {
-    const r = rsi(closes, 14, i);
-    return r == null ? "warming up…" : `RSI ${r.toFixed(0)}`;
-  }
-  if (strategyId === "meanrev") {
-    const mean = sma(closes, SLOW, i);
-    const sd = stddev(closes, SLOW, i);
+  if (id === "reversal") {
+    const mean = sma(closes, 20, i);
+    const sd = stddev(closes, 20, i);
     if (mean == null || sd == null || sd === 0) return "warming up…";
     return `${((closes[i] - mean) / sd).toFixed(1)}σ from average`;
   }
-  if (strategyId === "macd") {
-    const m = macd(closes, i);
-    return m == null ? "warming up…" : `MACD ${m.toFixed(2)}`;
+  if (id === "choch") {
+    return `bias ${bias} · watching structure`;
   }
-  if (strategyId === "momentum") {
-    const roc = rateOfChange(closes, 10, i);
-    return roc == null ? "warming up…" : `momentum ${roc.toFixed(1)}%`;
+  if (id === "fvg") {
+    return `bias ${bias} · scanning for gaps`;
   }
   return "";
 }
 
-/**
- * Auto-select a strategy for the user. Lower income → calmer, fewer-trade strategies;
- * higher income (more capacity to absorb swings) → more active ones. Returns the id plus a
- * plain reason we can show the user, since Vestly picks this for them.
- */
+/** Vestly auto-selects the strategy from income: calmer for lower income, more active for higher. */
 export function recommendStrategy(monthlyIncome: number): { id: string; reason: string } {
   if (monthlyIncome < 4000) {
     return {
-      id: "meanrev",
+      id: "trend",
       reason:
-        "On a tighter income we start you on the calmest strategy — it trades less often and buys dips rather than chasing fast moves, keeping swings smaller while you learn.",
+        "On a tighter income we start you on the calmest approach — it leans with the broader trend and steps aside rather than fighting it, keeping swings smaller while you learn.",
     };
   }
   if (monthlyIncome < 8000) {
     return {
-      id: "sma",
+      id: "choch",
       reason:
-        "With steady income you can handle a balanced trend-follower — it rides sustained moves and avoids over-trading, a solid middle ground.",
+        "With steady income you can handle a structure-based strategy — it trades breaks of market structure (a 'change of character'), catching momentum shifts in either direction.",
     };
   }
   return {
-    id: "macd",
+    id: "fvg",
     reason:
-      "With more income to absorb volatility, we use a more responsive momentum strategy that reacts faster to shifts — more active, in exchange for bigger swings.",
+      "With more income to absorb volatility, we use the most precise, active approach — trading Fair Value Gap imbalances long or short, the kind of setup active traders hunt for.",
   };
 }

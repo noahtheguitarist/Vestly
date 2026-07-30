@@ -1,130 +1,169 @@
-// Layers 3 & 4 — risk management + paper execution. Every signal is checked against the
-// rules (max position size, stop-loss, daily loss cap) BEFORE it becomes a paper order.
+// Layers 3 & 4 — risk management + paper execution, with long AND short support.
+// Mark-to-market accounting keeps shorting clean: equity = starting cash + realized + unrealized.
 import type { Signal } from "./strategies";
 
 export interface TradeRules {
-  maxPositionValue: number; // largest $ allowed in a single position
-  stopLossPct: number; // auto-exit if a position falls this % below entry
-  dailyLossCap: number; // halt trading once realized losses hit this $ for the session
+  maxPositionValue: number; // largest $ exposure in one position
+  stopLossPct: number; // initial stop distance from entry
+  dailyLossCap: number; // halt after this much realized loss this session
 }
 
+const RISK_REWARD_TRAIL = 4; // 1:4 rule — start trailing the stop once profit = 4x the initial risk
+
+export type Side = "long" | "short";
+
 export interface Position {
+  side: Side;
   shares: number;
   avgPrice: number;
+  stopPrice: number;
+  trailing: boolean;
 }
 
 export interface PaperAccount {
   startingCash: number;
-  cash: number;
-  position: Position | null;
   realizedPnl: number;
-  dayLoss: number; // running realized loss this session (positive number)
+  dayLoss: number;
   halted: boolean;
   haltReason?: string;
+  position: Position | null;
 }
 
 export interface TradeEvent {
   id: string;
   time: number;
-  side: "buy" | "sell" | "stop";
+  side: "buy" | "sell" | "short" | "cover" | "stop";
   shares: number;
   price: number;
   reason: string;
 }
 
 export function newAccount(startingCash: number): PaperAccount {
-  return {
-    startingCash,
-    cash: startingCash,
-    position: null,
-    realizedPnl: 0,
-    dayLoss: 0,
-    halted: false,
-  };
+  return { startingCash, realizedPnl: 0, dayLoss: 0, halted: false, position: null };
+}
+
+function unrealized(pos: Position | null, price: number): number {
+  if (!pos) return 0;
+  return (pos.side === "long" ? price - pos.avgPrice : pos.avgPrice - price) * pos.shares;
 }
 
 export function equity(acct: PaperAccount, price: number): number {
-  return acct.cash + (acct.position ? acct.position.shares * price : 0);
+  return acct.startingCash + acct.realizedPnl + unrealized(acct.position, price);
 }
 
-/**
- * Advance the account one bar. Applies the stop-loss first (risk layer), then the strategy
- * signal, sizing buys to respect maxPositionValue and available cash. Returns any executed
- * paper trade plus an optional note when the risk layer blocks or halts.
- */
+function available(acct: PaperAccount): number {
+  return Math.max(0, acct.startingCash + acct.realizedPnl);
+}
+
+const mkId = () => `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+
 export function stepEngine(
   acct: PaperAccount,
   price: number,
   signal: Signal,
   rules: TradeRules,
-): { account: PaperAccount; trade?: TradeEvent; note?: string } {
+): { account: PaperAccount; trade?: TradeEvent } {
   if (acct.halted) return { account: acct };
-  let a: PaperAccount = { ...acct };
-  const mkId = () => `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  let a: PaperAccount = { ...acct, position: acct.position ? { ...acct.position } : null };
 
-  // Risk layer: stop-loss check on any open position, before acting on the signal.
+  // --- Risk layer: trailing stop update + stop-out check on any open position ---
   if (a.position) {
-    const downPct = ((a.position.avgPrice - price) / a.position.avgPrice) * 100;
-    if (downPct >= rules.stopLossPct) {
-      const shares = a.position.shares;
-      const pnl = (price - a.position.avgPrice) * shares;
-      a = applyRealized(a, pnl, price * shares);
-      const halted = checkHalt(a, rules);
+    const pos = a.position;
+    const risk = (pos.avgPrice * rules.stopLossPct) / 100;
+    const profit = pos.side === "long" ? price - pos.avgPrice : pos.avgPrice - price;
+
+    if (!pos.trailing && risk > 0 && profit >= RISK_REWARD_TRAIL * risk) {
+      pos.trailing = true;
+    }
+    if (pos.trailing && risk > 0) {
+      pos.stopPrice =
+        pos.side === "long"
+          ? Math.max(pos.stopPrice, price - risk)
+          : Math.min(pos.stopPrice, price + risk);
+    }
+
+    const stopHit = pos.side === "long" ? price <= pos.stopPrice : price >= pos.stopPrice;
+    if (stopHit) {
+      const closed = applyHalt(closePosition(a, price), rules);
       return {
-        account: halted,
+        account: closed,
         trade: {
           id: mkId(),
           time: Date.now(),
           side: "stop",
-          shares,
+          shares: pos.shares,
           price,
-          reason: `Stop-loss: down ${downPct.toFixed(1)}% from entry`,
+          reason: pos.trailing ? "Trailing stop — locking in profit" : "Stop-loss hit",
         },
       };
     }
   }
 
-  if (signal === "buy" && !a.position) {
-    const budget = Math.min(rules.maxPositionValue, a.cash);
-    const shares = price > 0 ? Math.floor((budget / price) * 10000) / 10000 : 0;
-    if (shares <= 0) {
-      return { account: a, note: "Buy signal blocked — not enough cash for a position." };
+  // --- Signal handling ---
+  if (a.position) {
+    const opposite =
+      (signal === "long" && a.position.side === "short") ||
+      (signal === "short" && a.position.side === "long");
+    if (opposite) {
+      const wasLong = a.position.side === "long";
+      const shares = a.position.shares;
+      a = applyHalt(closePosition(a, price), rules);
+      return {
+        account: a,
+        trade: {
+          id: mkId(),
+          time: Date.now(),
+          side: wasLong ? "sell" : "cover",
+          shares,
+          price,
+          reason: "Signal flipped — closing position",
+        },
+      };
     }
-    const cost = shares * price;
-    a.cash -= cost;
-    a.position = { shares, avgPrice: price };
-    return {
-      account: a,
-      trade: { id: mkId(), time: Date.now(), side: "buy", shares, price, reason: "Strategy buy signal" },
-    };
+    return { account: a };
   }
 
-  if (signal === "sell" && a.position) {
-    const shares = a.position.shares;
-    const pnl = (price - a.position.avgPrice) * shares;
-    a = applyRealized(a, pnl, price * shares);
-    const halted = checkHalt(a, rules);
+  // Flat: open a new position in the signal's direction.
+  if (signal === "long" || signal === "short") {
+    const budget = Math.min(rules.maxPositionValue, available(a));
+    const shares = price > 0 ? Math.floor((budget / price) * 10000) / 10000 : 0;
+    if (shares <= 0) return { account: a };
+    const risk = (price * rules.stopLossPct) / 100;
+    a.position = {
+      side: signal,
+      shares,
+      avgPrice: price,
+      stopPrice: signal === "long" ? price - risk : price + risk,
+      trailing: false,
+    };
     return {
-      account: halted,
-      trade: { id: mkId(), time: Date.now(), side: "sell", shares, price, reason: "Strategy sell signal" },
+      account: a,
+      trade: {
+        id: mkId(),
+        time: Date.now(),
+        side: signal === "long" ? "buy" : "short",
+        shares,
+        price,
+        reason: signal === "long" ? "Long entry signal" : "Short entry signal",
+      },
     };
   }
 
   return { account: a };
 }
 
-function applyRealized(a: PaperAccount, pnl: number, proceeds: number): PaperAccount {
-  const next: PaperAccount = {
+function closePosition(a: PaperAccount, price: number): PaperAccount {
+  const pos = a.position!;
+  const pnl = unrealized(pos, price);
+  return {
     ...a,
-    cash: a.cash + proceeds,
-    position: null,
     realizedPnl: a.realizedPnl + pnl,
     dayLoss: a.dayLoss + (pnl < 0 ? -pnl : 0),
+    position: null,
   };
-  return next;
 }
 
-function checkHalt(a: PaperAccount, rules: TradeRules): PaperAccount {
+function applyHalt(a: PaperAccount, rules: TradeRules): PaperAccount {
   if (rules.dailyLossCap > 0 && a.dayLoss >= rules.dailyLossCap) {
     return { ...a, halted: true, haltReason: `Daily loss cap of ${rules.dailyLossCap} reached — trading paused.` };
   }

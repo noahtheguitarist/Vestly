@@ -97,15 +97,19 @@ export async function pgQuote(ticker: string): Promise<Quote | null> {
   };
 }
 
-/** Recent intraday 5-minute bars for the day-trading engine (data feed layer). */
-export async function pgIntraday(ticker: string): Promise<Array<{ t: number; c: number }> | null> {
+/** Recent intraday 5-minute OHLC candles for the day-trading engine (data feed layer). */
+export async function pgIntraday(
+  ticker: string,
+): Promise<Array<{ t: number; o: number; h: number; l: number; c: number }> | null> {
   const to = new Date();
   const from = new Date(Date.now() - 7 * 86_400_000);
-  const data = await pg<{ results?: Array<{ t: number; c: number }> }>(
+  const data = await pg<{ results?: Array<{ t: number; o: number; h: number; l: number; c: number }> }>(
     `/v2/aggs/ticker/${ticker.toUpperCase()}/range/5/minute/${ymd(from)}/${ymd(to)}`,
     { adjusted: "true", sort: "asc", limit: 5000 },
   );
-  return data?.results?.length ? data.results.map((r) => ({ t: r.t, c: r.c })) : null;
+  return data?.results?.length
+    ? data.results.map((r) => ({ t: r.t, o: r.o, h: r.h, l: r.l, c: r.c }))
+    : null;
 }
 
 /** Previous close via the aggregates endpoint — works on plans without real-time snapshots. */
