@@ -133,6 +133,10 @@ export default function TradePage() {
     const acct = acctRef.current;
     if (!acct) return;
     const { account: next, trade } = stepEngine(acct, price, sig, rulesRef.current);
+    // Anchor the risk/reward boxes at the entry candle.
+    if (trade && (trade.side === "buy" || trade.side === "short") && next.position) {
+      next.position.entryIndex = i;
+    }
     acctRef.current = next;
     setAccount(next);
     setIdx(i);
@@ -487,18 +491,23 @@ function RRChart({ bars, idx, position, trades }: { bars: Bar[]; idx: number; po
   const slot = W / slice.length;
   const bodyW = Math.max(1.5, slot * 0.6);
 
+  // Boxes start at the entry candle and extend to the current bar (they grow as the trade runs).
+  const entryK = position?.entryIndex !== undefined ? position.entryIndex - start : 0;
+  const zoneX = Math.max(0, Math.min(W, entryK * slot + slot / 2));
+  const zoneW = Math.max(0, W - zoneX);
+
   return (
     <div className="mt-4 overflow-hidden">
       <svg viewBox={`0 0 ${W} ${H}`} className="w-full" style={{ height: 220 }} aria-hidden="true">
-        {/* Risk & reward zones */}
+        {/* Risk & reward zones — anchored at entry, extending to now */}
         {position && (
           <>
-            <rect x={0} width={W} y={Math.min(yOf(entry), yOf(stop))} height={Math.abs(yOf(entry) - yOf(stop))} fill="var(--status-critical)" fillOpacity="0.12" />
-            <rect x={0} width={W} y={Math.min(yOf(entry), yOf(target))} height={Math.abs(yOf(entry) - yOf(target))} fill="var(--brand)" fillOpacity="0.10" />
-            {/* entry, stop, target lines */}
-            <line x1={0} x2={W} y1={yOf(entry)} y2={yOf(entry)} stroke="var(--text-muted)" strokeWidth="0.75" strokeDasharray="3 3" />
+            <rect x={zoneX} width={zoneW} y={Math.min(yOf(entry), yOf(stop))} height={Math.abs(yOf(entry) - yOf(stop))} fill="var(--status-critical)" fillOpacity="0.13" />
+            <rect x={zoneX} width={zoneW} y={Math.min(yOf(entry), yOf(target))} height={Math.abs(yOf(entry) - yOf(target))} fill="var(--brand)" fillOpacity="0.12" />
+            {/* entry (from entry point), stop & target level lines */}
+            <line x1={zoneX} x2={W} y1={yOf(entry)} y2={yOf(entry)} stroke="var(--text-muted)" strokeWidth="0.75" strokeDasharray="3 3" />
             <line x1={0} x2={W} y1={yOf(stop)} y2={yOf(stop)} stroke="var(--status-critical)" strokeWidth="1" />
-            <line x1={0} x2={W} y1={yOf(target)} y2={yOf(target)} stroke="var(--status-good)" strokeWidth="0.75" strokeDasharray="4 3" />
+            <line x1={zoneX} x2={W} y1={yOf(target)} y2={yOf(target)} stroke="var(--status-good)" strokeWidth="0.75" strokeDasharray="4 3" />
           </>
         )}
 
@@ -530,14 +539,22 @@ function RRChart({ bars, idx, position, trades }: { bars: Bar[]; idx: number; po
             return <polygon key={t.id} points={`${x},${y + (bull ? 6 : -6)} ${x - 4},${y + dy} ${x + 4},${y + dy}`} fill={fill} />;
           })}
 
-        {/* SL label */}
+        {/* SL & TP labels */}
         {position && (
-          <g>
-            <rect x={W - 34} y={yOf(stop) - 8} width={32} height={16} rx={3} fill="var(--text-primary)" />
-            <text x={W - 18} y={yOf(stop) + 4} textAnchor="middle" fontSize="10" fill="var(--background)" fontWeight="700">
-              SL
-            </text>
-          </g>
+          <>
+            <g>
+              <rect x={W - 34} y={yOf(stop) - 8} width={32} height={16} rx={3} fill="var(--status-critical)" />
+              <text x={W - 18} y={yOf(stop) + 4} textAnchor="middle" fontSize="10" fill="#fff" fontWeight="700">
+                SL
+              </text>
+            </g>
+            <g>
+              <rect x={W - 34} y={yOf(target) - 8} width={32} height={16} rx={3} fill="var(--status-good)" />
+              <text x={W - 18} y={yOf(target) + 4} textAnchor="middle" fontSize="10" fill="#fff" fontWeight="700">
+                TP
+              </text>
+            </g>
+          </>
         )}
       </svg>
     </div>

@@ -18,6 +18,7 @@ export interface Position {
   avgPrice: number;
   stopPrice: number;
   trailing: boolean;
+  entryIndex?: number; // bar index the position was opened at (for the chart)
 }
 
 export interface PaperAccount {
