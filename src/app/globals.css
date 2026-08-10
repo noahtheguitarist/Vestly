@@ -11,13 +11,17 @@
   --border: rgba(18, 17, 15, 0.1);
   --border-strong: #e4e1d8;
 
-  /* Signature trio: blue (trust/brand), green (growth), amber (money/highlight) */
-  --brand: #1f6fd0;
-  --brand-dark: #17538f;
-  --accent-amber: #c8891f;
-  --accent-amber-soft: #f4e7cd;
+  /* Brand: deep forest green + gold, taken straight off the logo. */
+  --brand: #10513c;
+  --brand-dark: #0a3a2b;
+  --accent-amber: #b8830f;
+  --accent-amber-soft: #f7ebd2;
   --accent-green: #1a8f4c;
   --accent-green-soft: #d8ecdd;
+
+  /* The two logo colors, fixed in both themes so the mark never shifts. */
+  --logo-green: #123a2c;
+  --logo-gold: #e3a31b;
 
   --status-good: #1a8f4c;
   --status-good-text: #12703c;
@@ -25,9 +29,9 @@
   --status-serious: #e07a4e;
   --status-critical: #cf3b3b;
 
-  --series-1: #1f6fd0; /* blue   — stocks */
-  --series-2: #c8891f; /* amber  — funds/ETFs */
-  --series-3: #1a8f4c; /* green  — bonds */
+  --series-1: #10513c; /* green  — stocks */
+  --series-2: #d19a1c; /* gold   — funds/ETFs */
+  --series-3: #2b8f7a; /* teal   — bonds */
   --series-4: #a7a49b; /* gray   — cash */
   --series-5: #2bab88; /* aqua */
   --series-6: #e2733f; /* orange */
@@ -54,9 +58,9 @@
   --color-status-warning: var(--status-warning);
   --color-status-serious: var(--status-serious);
   --color-status-critical: var(--status-critical);
-  --font-sans: var(--font-geist-sans);
+  --font-sans: var(--font-inter);
+  --font-display: var(--font-poppins);
   --font-mono: var(--font-geist-mono);
-  --font-serif: var(--font-eb-garamond);
 }
 
 @media (prefers-color-scheme: dark) {
@@ -71,10 +75,10 @@
     --border: rgba(255, 255, 255, 0.1);
     --border-strong: #2c2c2c;
 
-    --brand: #4a97ec;
-    --brand-dark: #8fbdf3;
+    --brand: #35a37b;
+    --brand-dark: #57c39a;
     --accent-amber: #e0a53c;
-    --accent-amber-soft: #3a2f18;
+    --accent-amber-soft: #33291a;
     --accent-green: #3fb972;
     --accent-green-soft: #16301f;
 
@@ -84,9 +88,9 @@
     --status-serious: #e58b5e;
     --status-critical: #e66767;
 
-    --series-1: #4a97ec;
-    --series-2: #e0a53c;
-    --series-3: #3fb972;
+    --series-1: #35a37b;
+    --series-2: #e3a31b;
+    --series-3: #5ac0ad;
     --series-4: #8d8a82;
     --series-5: #2bbf94;
     --series-6: #e2733f;
@@ -106,10 +110,10 @@
   --border: rgba(255, 255, 255, 0.1);
   --border-strong: #2c2c2c;
 
-  --brand: #4a97ec;
-  --brand-dark: #8fbdf3;
+  --brand: #35a37b;
+  --brand-dark: #57c39a;
   --accent-amber: #e0a53c;
-  --accent-amber-soft: #3a2f18;
+  --accent-amber-soft: #33291a;
   --accent-green: #3fb972;
   --accent-green-soft: #16301f;
 
@@ -119,9 +123,9 @@
   --status-serious: #e58b5e;
   --status-critical: #e66767;
 
-  --series-1: #4a97ec;
-  --series-2: #e0a53c;
-  --series-3: #3fb972;
+  --series-1: #35a37b;
+  --series-2: #e3a31b;
+  --series-3: #5ac0ad;
   --series-4: #8d8a82;
   --series-5: #2bbf94;
   --series-6: #e2733f;
@@ -141,15 +145,20 @@ body {
     var(--background);
   background-attachment: fixed;
   color: var(--text-primary);
-  font-family: var(--font-sans), system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-family: var(--font-inter), system-ui, -apple-system, "Segoe UI", sans-serif;
 }
 
-/* Big financial numbers: fancy serif, tabular so digits line up */
+/* Big financial numbers: display face, tabular so digits line up column to column */
 .stat-num {
-  font-family: var(--font-serif), Georgia, "Times New Roman", serif;
+  font-family: var(--font-poppins), var(--font-inter), system-ui, sans-serif;
   font-variant-numeric: tabular-nums;
-  letter-spacing: -0.01em;
+  letter-spacing: -0.02em;
   font-feature-settings: "lnum" 1, "tnum" 1;
+}
+
+/* Headings and anything chrome-like use the interface face. */
+h1, h2, h3, .font-display {
+  font-family: var(--font-poppins), var(--font-inter), system-ui, sans-serif;
 }
 
 ::-webkit-scrollbar {

@@ -1,116 +1,164 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ShieldCheck, TrendingUp, MessageCircle, CheckCircle2, ArrowRight, Loader2, Sparkles } from "lucide-react";
-import { IntakeForm } from "@/components/finances/IntakeForm";
 import {
-  FINANCIAL_INTAKE,
-  USER_PROFILE,
-  riskLabelForScore,
-  safeToInvest,
-  emergencyFundTarget,
-} from "@/lib/mock-data";
-import { computeRiskScore } from "@/lib/risk-scoring";
+  LogIn,
+  ShieldCheck,
+  TrendingUp,
+  MessageCircle,
+  CheckCircle2,
+  ArrowRight,
+  Loader2,
+  Sparkles,
+  Info,
+} from "lucide-react";
+import { IntakeForm } from "@/components/finances/IntakeForm";
+import { HelpTip } from "@/components/ui/HelpTip";
+import { VestlyMark, VestlyWordmark } from "@/components/brand/Logo";
+import { FINANCIAL_INTAKE, safeToInvest, emergencyFundStatus } from "@/lib/mock-data";
+import { computeRiskScore, riskFactor, clampRisk } from "@/lib/risk-scoring";
 import { splitAllocation } from "@/lib/trading/allocation";
-import { recommendStrategy, strategyById } from "@/lib/trading/strategies";
 import { formatCurrency } from "@/lib/format";
-import type { FinancialIntake, SecurityType } from "@/lib/types";
-
-interface RecPick {
-  ticker: string;
-  name: string;
-  assetClass: string;
-  allocationPct: number;
-  price: number;
-  live: boolean;
-  shares: number;
-  dollarAmount: number;
-  why: string;
-}
-
-function pickType(assetClass: string): SecurityType {
-  if (assetClass === "Bonds") return "bond";
-  if (assetClass === "Individual") return "stock";
-  return "fund";
-}
+import type { FinancialIntake } from "@/lib/types";
+import type { LongTermPick } from "@/lib/screening/long-term";
 
 const STEPS = ["Welcome", "Your finances", "Your plan", "Ready"] as const;
+
+interface PlanResponse {
+  picks: LongTermPick[];
+  screened: number;
+  considered: number;
+  source: string;
+  personalization: string[];
+}
 
 export default function OnboardingPage() {
   const router = useRouter();
   const [step, setStep] = useState(0);
   const [intake, setIntake] = useState<FinancialIntake>(FINANCIAL_INTAKE);
-  const riskScore = computeRiskScore(intake);
-  const { amount: safeAmount, reasons } = safeToInvest(intake);
 
-  const efTarget = emergencyFundTarget(intake);
-  const efProgress = efTarget > 0 ? Math.min(1, intake.currentSavings / efTarget) : 1;
-  const monthlyLeftover =
-    intake.monthlyIncome - intake.fixedMonthlyExpenses - intake.monthlyAlreadyInvested;
+  // The questionnaire proposes a risk score; the slider lets the user override it,
+  // and the override is what drives every downstream number.
+  const suggestedRisk = computeRiskScore(intake);
+  const [riskOverride, setRiskOverride] = useState<number | null>(null);
+  const riskScore = riskOverride ?? suggestedRisk;
 
-  // The lump the recommendation allocates: money the user already has to invest, or an
-  // illustrative starter. Recommendations are only shown when they're actually ready to invest.
-  const pool = Math.max(intake.existingInvestmentsValue || 0, 10000);
-  const blocked = reasons.length > 0;
-  const split = splitAllocation(pool, riskScore);
-  const dtStrategy = recommendStrategy(intake.monthlyIncome);
-  const [recs, setRecs] = useState<RecPick[]>([]);
+  const { amount: safeAmount, reasons, toEmergencyFund, splitNote } = safeToInvest(intake);
+  const ef = emergencyFundStatus(intake);
+  const monthlyLeftover = intake.monthlyIncome - intake.fixedMonthlyExpenses;
+
+  const blocked = reasons.length > 0 || safeAmount <= 0;
+  // The split applies to the money the user can actually invest this month — not to
+  // an invented portfolio balance.
+  const split = useMemo(() => splitAllocation(safeAmount, riskScore), [safeAmount, riskScore]);
+
+  const [plan, setPlan] = useState<PlanResponse | null>(null);
   const [recsLoading, setRecsLoading] = useState(false);
+  const [slowScreen, setSlowScreen] = useState(false);
+
+  // Screening the whole US market is rate-limited and slow from cold, so start it
+  // the moment onboarding opens rather than when the answer is first needed.
+  useEffect(() => {
+    void fetch("/api/market/prewarm").catch(() => {});
+  }, []);
+
+  // Everything the screener needs about this person, in the shape the API wants.
+  // Serialized as a string so the effect below re-runs when any of it changes —
+  // a new object identity every render would loop forever.
+  const profileKey = useMemo(
+    () =>
+      JSON.stringify({
+        risk: riskScore,
+        amount: split.longTerm,
+        horizon: intake.timeHorizonYears,
+        incomeStability: intake.incomeStability,
+        cushionRatio: ef.target > 0 ? intake.currentSavings / ef.target : 1,
+        highestDebtApr: intake.debts.reduce((m, d) => Math.max(m, d.apr), 0),
+        existing: (intake.existingHoldings ?? []).map((h) => ({
+          ticker: h.ticker,
+          name: h.name,
+          type: h.type,
+          value: h.value,
+        })),
+      }),
+    [riskScore, split.longTerm, intake, ef.target],
+  );
 
   useEffect(() => {
-    // Only fetch when viewing the plan step and the user is ready to invest.
-    // Don't clear recs when leaving step 2 — finish() still needs them.
     if (step !== 2 || blocked) return;
     let cancelled = false;
     setRecsLoading(true);
-    fetch(`/api/recommend?risk=${riskScore}&amount=${split.longTerm}`)
+    setSlowScreen(false);
+    // A cold market build is rate-limited and can run for minutes. Say so rather
+    // than leaving an unexplained spinner on screen.
+    const slowTimer = setTimeout(() => {
+      if (!cancelled) setSlowScreen(true);
+    }, 6000);
+
+    fetch("/api/recommend", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: profileKey,
+    })
       .then((r) => r.json())
       .then((d) => {
-        if (!cancelled) setRecs(d.picks ?? []);
+        if (!cancelled) setPlan(d);
       })
       .catch(() => {})
       .finally(() => {
-        if (!cancelled) setRecsLoading(false);
+        if (!cancelled) {
+          setRecsLoading(false);
+          setSlowScreen(false);
+        }
       });
     return () => {
       cancelled = true;
+      clearTimeout(slowTimer);
     };
-  }, [step, blocked, riskScore, pool]);
+  }, [step, blocked, profileKey]);
 
-  function finish() {
+  const finish = useCallback(() => {
     try {
       localStorage.setItem("ia-financial-intake", JSON.stringify(intake));
       localStorage.setItem(
         "ia-user-profile",
         JSON.stringify({
-          ...USER_PROFILE,
+          name: "",
+          email: "",
           riskScore,
-          riskLabel: riskLabelForScore(riskScore),
+          riskLabel: riskFactor(riskScore).label,
           onboardingComplete: true,
+          notificationPrefs: { weeklyEmail: true, proactiveNudges: false, downturnCheckIns: true },
         }),
       );
-      // Start the portfolio EMPTY — nothing is "yours" until you fund it and invest.
       localStorage.setItem("ia-portfolio", JSON.stringify({ cash: 0, holdings: [] }));
-      // Save the recommendation as a target plan (percentages) the dashboard can act on later.
-      if (!blocked && recs.length > 0) {
+      if (!blocked && plan?.picks?.length) {
         localStorage.setItem(
           "ia-plan",
           JSON.stringify({
             riskScore,
-            picks: recs.map((p) => ({
-              ticker: p.ticker,
-              name: p.name,
-              type: pickType(p.assetClass),
-              allocationPct: p.allocationPct,
-              price: p.price,
-              why: p.why,
-            })),
+            horizonYears: intake.timeHorizonYears,
+            monthlyLongTerm: split.longTerm,
+            picks: plan.picks,
+            // Carried through so the dashboard can show the same reasoning the
+            // user agreed to here, rather than a bare list of tickers.
+            personalization: plan.personalization ?? [],
+            screened: plan.screened,
           }),
         );
         localStorage.setItem(
           "ia-daytrading",
-          JSON.stringify({ capital: split.dayTrading, strategyId: dtStrategy.id }),
+          JSON.stringify({
+            monthlyBudget: split.dayTrading,
+            dayTradingPct: split.dayTradingPct,
+            // The book sizes each trade off this. Omitting it left every user on
+            // the default score of 6, so a very aggressive investor was quietly
+            // capped at a third per trade instead of the half their profile calls
+            // for — and the "Recommended for you" badge sat on the wrong option.
+            riskScore,
+          }),
         );
       } else {
         localStorage.removeItem("ia-plan");
@@ -119,21 +167,29 @@ export default function OnboardingPage() {
     } catch {
       // non-critical for a prototype
     }
-    // Day trading is the main page.
-    router.push("/trade");
-  }
+    // Create the account before landing in the app.
+    router.push("/signup");
+  }, [intake, riskScore, blocked, plan, split, router]);
 
   return (
     <div className="mx-auto flex min-h-screen max-w-2xl flex-col justify-center px-5 py-10">
-      {/* Brand */}
-      <div className="mb-6 flex items-center justify-center gap-2">
-        <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-brand text-sm font-bold text-white">
-          V
-        </div>
-        <span className="text-lg font-semibold tracking-tight text-text-primary">Vestly</span>
+      {/* Onboarding is the app's front door for signed-out visitors, so returning
+          users need a way out of it that isn't "complete the questionnaire again". */}
+      <div className="absolute right-4 top-4 flex items-center gap-2 text-xs sm:right-6 sm:top-6">
+        <span className="hidden text-text-muted sm:inline">Already have an account?</span>
+        <Link
+          href="/signin"
+          className="inline-flex items-center gap-1.5 rounded-full border border-border-strong bg-surface-raised px-4 py-2 font-semibold text-text-primary hover:bg-surface"
+        >
+          <LogIn size={14} /> Sign in
+        </Link>
       </div>
 
-      {/* Progress */}
+      <div className="mb-6 flex items-center justify-center gap-2.5">
+        <VestlyMark size={34} />
+        <VestlyWordmark className="text-xl" />
+      </div>
+
       <div className="mb-8 flex items-center justify-center gap-1.5">
         {STEPS.map((s, i) => (
           <div
@@ -167,13 +223,13 @@ export default function OnboardingPage() {
             />
             <HowItWorksRow
               icon={<TrendingUp size={18} />}
-              title="Every recommendation includes the why"
-              body="Historical performance, what could go up, what could go down, and how it fits your goals — never a bare ticker."
+              title="We screen the whole US market, for you specifically"
+              body="Thousands of listed stocks, ETFs and bond funds are ranked against your own situation — not a template — and we show what about your answers produced each pick."
             />
             <HowItWorksRow
               icon={<MessageCircle size={18} />}
-              title="We normalize volatility, honestly"
-              body="Markets move. We'll help you tell a paper loss from a realized one, and we'll never talk you out of a genuinely prudent decision."
+              title="Nothing is pre-filled"
+              body="We start every number at zero, and we never invent a goal or a holding you didn't tell us about."
             />
           </div>
 
@@ -191,11 +247,19 @@ export default function OnboardingPage() {
           <div>
             <h1 className="text-xl font-semibold text-text-primary">A few numbers about your finances</h1>
             <p className="mt-1 text-sm text-text-secondary">
-              This is a structured form, not an interview — answer what you can, and you can always
+              Everything starts blank on purpose — fill in what applies to you, and you can always
               update it later in Finances.
             </p>
           </div>
-          <IntakeForm value={intake} submitLabel="See my plan" onSubmit={(next) => { setIntake(next); setStep(2); }} />
+          <IntakeForm
+            value={intake}
+            submitLabel="See my plan"
+            onSubmit={(next) => {
+              setIntake(next);
+              setRiskOverride(null); // a new questionnaire re-proposes the score
+              setStep(2);
+            }}
+          />
           <button onClick={() => setStep(0)} className="text-xs text-text-muted hover:text-text-primary">
             ← Back
           </button>
@@ -207,14 +271,13 @@ export default function OnboardingPage() {
           <div className="text-center">
             <h1 className="text-xl font-semibold text-text-primary">Here&apos;s your starting point</h1>
             <p className="mt-1 text-sm text-text-secondary">
-              Based on what you told us — we default to the lowest risk consistent with your situation.
+              Built from what you told us. Move the risk slider and everything below updates.
             </p>
           </div>
 
-          {/* Safe to invest — the headline number */}
           <div className="rounded-2xl border border-accent-amber/30 bg-accent-amber-soft/50 p-6 text-center">
             <p className="text-xs font-medium uppercase tracking-wide text-accent-amber">
-              Safe to invest right now
+              Safe to invest each month
             </p>
             <p className="stat-num mt-1 text-4xl font-medium text-text-primary">{formatCurrency(safeAmount)}</p>
             {reasons.length > 0 ? (
@@ -223,63 +286,83 @@ export default function OnboardingPage() {
                   <li key={r}>{r}</li>
                 ))}
               </ul>
+            ) : safeAmount <= 0 && toEmergencyFund <= 0 ? (
+              <p className="mt-1 text-xs text-text-secondary">
+                Add your income and expenses above and we&apos;ll work out what&apos;s genuinely spare.
+              </p>
+            ) : splitNote ? (
+              <p className="mx-auto mt-2 max-w-md text-xs leading-relaxed text-text-secondary">
+                {splitNote}
+              </p>
             ) : (
               <p className="mt-1 text-xs text-text-secondary">
-                After your expenses, your emergency fund, and any contributions you&apos;ve already
-                committed to.
+                After your fixed expenses and a fully-funded emergency cushion, with a margin left
+                spare rather than committing every last dollar.
               </p>
+            )}
+
+            {/* The two destinations, side by side, when the cushion isn't finished */}
+            {toEmergencyFund > 0 && (
+              <div className="mx-auto mt-3 grid max-w-md grid-cols-2 gap-2">
+                <div className="rounded-xl border border-border-strong bg-surface p-2.5">
+                  <p className="text-[10px] font-medium uppercase tracking-wide text-text-muted">
+                    To your cushion
+                  </p>
+                  <p className="stat-num text-lg font-medium text-text-primary">
+                    {formatCurrency(toEmergencyFund)}
+                  </p>
+                </div>
+                <div className="rounded-xl border border-brand/25 bg-brand/5 p-2.5">
+                  <p className="text-[10px] font-medium uppercase tracking-wide text-brand">
+                    To investing
+                  </p>
+                  <p className="stat-num text-lg font-medium text-text-primary">
+                    {formatCurrency(safeAmount)}
+                  </p>
+                </div>
+              </div>
             )}
           </div>
 
-          {/* Supporting stats */}
-          <div className="grid grid-cols-2 gap-3">
-            <div className="rounded-xl border border-border-strong bg-surface-raised p-4 text-center">
-              <p className="text-xs font-medium uppercase tracking-wide text-text-muted">Risk profile</p>
-              <p className="mt-1 text-lg font-semibold text-brand">{riskLabelForScore(riskScore)}</p>
-              <p className="text-xs text-text-muted">{riskScore} / 10</p>
-              <div className="mt-2 h-1.5 rounded-full bg-border-strong">
-                <div className="h-full rounded-full bg-brand" style={{ width: `${(riskScore / 10) * 100}%` }} />
-              </div>
-            </div>
-            <div className="rounded-xl border border-border-strong bg-surface-raised p-4 text-center">
-              <p className="text-xs font-medium uppercase tracking-wide text-text-muted">Emergency fund</p>
-              <p className={`mt-1 text-lg font-semibold ${efProgress >= 1 ? "text-status-good" : "text-status-warning"}`}>
-                {Math.round(efProgress * 100)}% funded
-              </p>
-              <p className="text-xs text-text-muted">{formatCurrency(intake.currentSavings)} of {formatCurrency(efTarget)}</p>
-              <div className="mt-2 h-1.5 rounded-full bg-border-strong">
-                <div
-                  className={`h-full rounded-full ${efProgress >= 1 ? "bg-status-good" : "bg-status-warning"}`}
-                  style={{ width: `${efProgress * 100}%` }}
-                />
-              </div>
-            </div>
-          </div>
+          {/* Risk profile — interactive, and it drives the holdings below */}
+          <RiskCard score={riskScore} suggested={suggestedRisk} onChange={(v) => setRiskOverride(v)} />
 
-          <p className="text-center text-xs text-text-muted">
-            You have {formatCurrency(Math.max(0, monthlyLeftover))} left over each month after fixed
-            expenses and current contributions.
-          </p>
+          {/* Emergency fund — capped at 100% */}
+          <EmergencyFundCard status={ef} months={intake.emergencyFundTargetMonths} />
 
-          {/* Day-trading vs long-term split */}
+          {monthlyLeftover > 0 && (
+            <p className="text-center text-xs text-text-muted">
+              You have {formatCurrency(monthlyLeftover)} left over each month after your fixed
+              expenses.
+            </p>
+          )}
+
           {!blocked && (
-            <div className="grid grid-cols-2 gap-3">
-              <div className="rounded-2xl border border-brand/25 bg-brand/5 p-4">
-                <p className="text-[11px] font-medium uppercase tracking-wide text-brand">Long-term investing</p>
-                <p className="stat-num mt-1 text-2xl font-medium text-text-primary">{formatCurrency(split.longTerm)}</p>
-                <p className="text-xs text-text-muted">{100 - split.dayTradingPct}% · steady &amp; diversified</p>
+            <div>
+              <div className="grid grid-cols-2 gap-3">
+                <div className="rounded-2xl border border-brand/25 bg-brand/5 p-4">
+                  <p className="text-[11px] font-medium uppercase tracking-wide text-brand">
+                    Long-term investing
+                  </p>
+                  <p className="stat-num mt-1 text-2xl font-medium text-text-primary">
+                    {formatCurrency(split.longTerm)}
+                  </p>
+                  <p className="text-xs text-text-muted">{split.longTermPct}% · steady &amp; diversified</p>
+                </div>
+                <div className="rounded-2xl border border-accent-amber/30 bg-accent-amber-soft/40 p-4">
+                  <p className="text-[11px] font-medium uppercase tracking-wide text-accent-amber">
+                    Automated day trading
+                  </p>
+                  <p className="stat-num mt-1 text-2xl font-medium text-text-primary">
+                    {formatCurrency(split.dayTrading)}
+                  </p>
+                  <p className="text-xs text-text-muted">{split.dayTradingPct}% · active, higher risk</p>
+                </div>
               </div>
-              <div className="rounded-2xl border border-accent-amber/30 bg-accent-amber-soft/40 p-4">
-                <p className="text-[11px] font-medium uppercase tracking-wide text-accent-amber">Automated day trading</p>
-                <p className="stat-num mt-1 text-2xl font-medium text-text-primary">{formatCurrency(split.dayTrading)}</p>
-                <p className="text-xs text-text-muted">
-                  {split.dayTradingPct}% · {strategyById(dtStrategy.id).name}
-                </p>
-              </div>
+              <p className="mt-2 text-[11px] leading-relaxed text-text-muted">{split.rationale}</p>
             </div>
           )}
 
-          {/* Recommended starting portfolio */}
           {blocked ? (
             <div className="rounded-2xl border border-status-warning/30 bg-status-warning/5 p-4">
               <p className="text-sm font-semibold text-text-primary">First things first</p>
@@ -290,48 +373,26 @@ export default function OnboardingPage() {
               </p>
             </div>
           ) : (
-            <div className="rounded-2xl border border-border-strong bg-surface-raised p-4">
-              <div className="mb-2 flex items-center gap-2">
-                <Sparkles size={15} className="text-accent-amber" />
-                <p className="text-sm font-semibold text-text-primary">
-                  Your long-term stocks · {formatCurrency(split.longTerm)}
-                </p>
-              </div>
-              {recsLoading ? (
-                <div className="flex items-center gap-2 py-4 text-sm text-text-muted">
-                  <Loader2 size={15} className="animate-spin" /> Building your recommendation…
-                </div>
-              ) : (
-                <div className="space-y-2.5">
-                  {recs.map((p) => (
-                    <div key={p.ticker} className="flex items-center gap-3">
-                      <span className="w-14 shrink-0 text-sm font-semibold text-text-primary">{p.ticker}</span>
-                      <span className="min-w-0 flex-1">
-                        <span className="mb-0.5 flex items-center justify-between gap-2">
-                          <span className="truncate text-xs text-text-secondary">{p.name}</span>
-                          <span className="shrink-0 text-sm font-semibold text-brand tabular-nums">{p.allocationPct}%</span>
-                        </span>
-                        <span className="block h-1.5 rounded-full bg-border-strong">
-                          <span className="block h-full rounded-full bg-brand" style={{ width: `${p.allocationPct}%` }} />
-                        </span>
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              )}
-              <p className="mt-3 text-[11px] text-text-muted">
-                A target mix for your {riskLabelForScore(riskScore).toLowerCase()} profile — shown as
-                percentages because you haven&apos;t invested anything yet. When you&apos;re ready,
-                you&apos;ll choose an amount and we&apos;ll apply this split (paper — no real money).
-              </p>
-            </div>
+            <PlanCard
+              plan={plan}
+              loading={recsLoading}
+              slow={slowScreen}
+              longTerm={split.longTerm}
+              horizonYears={intake.timeHorizonYears}
+            />
           )}
 
           <div className="flex gap-2">
-            <button onClick={() => setStep(1)} className="flex-1 rounded-full border border-border-strong py-2.5 text-sm font-medium text-text-secondary hover:bg-surface">
+            <button
+              onClick={() => setStep(1)}
+              className="flex-1 rounded-full border border-border-strong py-2.5 text-sm font-medium text-text-secondary hover:bg-surface"
+            >
               Back
             </button>
-            <button onClick={() => setStep(3)} className="flex-1 rounded-full bg-brand py-2.5 text-sm font-semibold text-white hover:bg-brand-dark">
+            <button
+              onClick={() => setStep(3)}
+              className="flex-1 rounded-full bg-brand py-2.5 text-sm font-semibold text-white hover:bg-brand-dark"
+            >
               This looks right
             </button>
           </div>
@@ -342,20 +403,266 @@ export default function OnboardingPage() {
         <div className="space-y-6 text-center">
           <CheckCircle2 size={48} className="mx-auto text-status-good" />
           <div>
-            <h1 className="text-2xl font-semibold text-text-primary">You&apos;re all set</h1>
+            <h1 className="text-2xl font-semibold text-text-primary">Your plan is ready</h1>
             <p className="mt-2 text-sm text-text-secondary">
-              Your dashboard is ready. You can adjust your risk score, update your finances, or ask
-              the assistant anything at any time — nothing here is locked in.
+              Next we&apos;ll create your account so this plan is saved and you can pick up where you
+              left off. Nothing here is locked in — you can change your risk, your finances, or your
+              holdings at any time.
             </p>
           </div>
           <button
             onClick={finish}
             className="inline-flex w-full items-center justify-center gap-2 rounded-full bg-brand py-3 text-sm font-semibold text-white hover:bg-brand-dark"
           >
-            Start investing <ArrowRight size={16} />
+            Create my account <ArrowRight size={16} />
+          </button>
+          <button
+            onClick={() => setStep(2)}
+            className="text-xs text-text-muted hover:text-text-primary"
+          >
+            ← Back to my plan
           </button>
         </div>
       )}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+
+function RiskCard({
+  score,
+  suggested,
+  onChange,
+}: {
+  score: number;
+  suggested: number;
+  onChange: (v: number) => void;
+}) {
+  const factor = riskFactor(score);
+  const [lo, hi] = factor.confidencePct;
+  return (
+    <div className="rounded-2xl border border-border-strong bg-surface-raised p-4">
+      <div className="flex items-baseline justify-between">
+        <p className="text-xs font-medium uppercase tracking-wide text-text-muted">Risk profile</p>
+        <p className="text-xs text-text-muted">
+          {score} / 10
+          {score !== suggested && (
+            <button
+              onClick={() => onChange(suggested)}
+              className="ml-2 text-brand hover:underline"
+              type="button"
+            >
+              reset to {suggested}
+            </button>
+          )}
+        </p>
+      </div>
+      <p className="mt-0.5 text-lg font-semibold text-brand">{factor.label}</p>
+
+      <input
+        type="range"
+        min={1}
+        max={10}
+        step={1}
+        value={score}
+        onChange={(e) => onChange(clampRisk(Number(e.target.value)))}
+        aria-label="Risk factor"
+        className="mt-3 h-2 w-full cursor-pointer appearance-none rounded-full bg-gradient-to-r from-status-good via-accent-amber to-status-critical [&::-webkit-slider-thumb]:h-5 [&::-webkit-slider-thumb]:w-5 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:border-2 [&::-webkit-slider-thumb]:border-brand [&::-webkit-slider-thumb]:bg-white [&::-webkit-slider-thumb]:shadow"
+      />
+      <div className="mt-1 flex justify-between text-[10px] text-text-muted">
+        <span>1 · Safest</span>
+        <span>10 · Most aggressive</span>
+      </div>
+
+      <div className="mt-3 grid grid-cols-3 gap-2 text-center">
+        <Stat
+          label="Targets"
+          value={`${factor.targetReturnPct}%/yr`}
+          help="The average yearly return this mix aims for over the long run — not a promise, and not what any single year will look like."
+        />
+        <Stat
+          label="Confidence"
+          value={lo === hi ? `${lo}%` : `${lo}-${hi}%`}
+          help="Roughly how often a mix like this has landed near its target over long holding periods. The rest of the time it came in above or below."
+        />
+        <Stat
+          label="Typical drop"
+          value={`−${factor.typicalDrawdownPct}%`}
+          help={`How far this mix would be expected to fall from its high point during a normal bad stretch — so a $1,000 balance could sit near ${formatCurrency(1000 * (1 - factor.typicalDrawdownPct / 100))} for a while. It's the part most people underestimate: drops like this are normal and usually recover, and the plan only works if you can leave the money alone through one.`}
+        />
+      </div>
+      <p className="mt-2 text-[11px] leading-relaxed text-text-secondary">{factor.blurb}</p>
+      <p className="mt-1.5 text-[11px] leading-relaxed text-text-muted">
+        <span className="font-medium text-text-secondary">Typical drop</span> is the one worth
+        pausing on: at this setting your balance could fall about{" "}
+        <span className="font-medium text-text-secondary">{factor.typicalDrawdownPct}%</span> below
+        its peak in a bad stretch and stay there for months. That&apos;s expected behavior, not a
+        failure — but pick a level you could actually sit through without selling.
+      </p>
+    </div>
+  );
+}
+
+function Stat({ label, value, help }: { label: string; value: string; help?: string }) {
+  return (
+    <div className="rounded-lg border border-border-strong bg-surface p-2" title={help}>
+      <p className="flex items-center justify-center gap-1 text-[10px] uppercase tracking-wide text-text-muted">
+        {label}
+        {help && <HelpTip title={label}>{help}</HelpTip>}
+      </p>
+      <p className="stat-num text-sm font-semibold text-text-primary">{value}</p>
+    </div>
+  );
+}
+
+function EmergencyFundCard({
+  status,
+  months,
+}: {
+  status: ReturnType<typeof emergencyFundStatus>;
+  months: number;
+}) {
+  if (!status.sized) {
+    return (
+      <div className="rounded-2xl border border-border-strong bg-surface-raised p-4">
+        <p className="text-xs font-medium uppercase tracking-wide text-text-muted">Emergency fund</p>
+        <p className="mt-1 text-sm text-text-secondary">
+          Enter your fixed monthly expenses and we&apos;ll size a {months}-month cushion before
+          recommending anything.
+        </p>
+      </div>
+    );
+  }
+  const full = status.pct >= 1;
+  return (
+    <div className="rounded-2xl border border-border-strong bg-surface-raised p-4">
+      <div className="flex items-baseline justify-between">
+        <p className="text-xs font-medium uppercase tracking-wide text-text-muted">
+          Emergency fund · {months} months
+        </p>
+        <p className={`text-sm font-semibold ${full ? "text-status-good" : "text-status-warning"}`}>
+          {Math.round(status.pct * 100)}% funded
+        </p>
+      </div>
+      <p className="mt-1 text-xs text-text-muted">
+        {formatCurrency(status.funded)} of {formatCurrency(status.target)}
+        {status.surplus > 0 && (
+          <span className="text-status-good">
+            {" "}
+            · {formatCurrency(status.surplus)} above target, free to invest
+          </span>
+        )}
+      </p>
+      <div className="mt-2 h-1.5 rounded-full bg-border-strong">
+        <div
+          className={`h-full rounded-full ${full ? "bg-status-good" : "bg-status-warning"}`}
+          style={{ width: `${status.pct * 100}%` }}
+        />
+      </div>
+    </div>
+  );
+}
+
+function PlanCard({
+  plan,
+  loading,
+  slow,
+  longTerm,
+  horizonYears,
+}: {
+  plan: PlanResponse | null;
+  loading: boolean;
+  slow: boolean;
+  longTerm: number;
+  horizonYears: number;
+}) {
+  return (
+    <div className="rounded-2xl border border-border-strong bg-surface-raised p-4">
+      <div className="mb-1 flex items-center gap-2">
+        <Sparkles size={15} className="text-accent-amber" />
+        <p className="text-sm font-semibold text-text-primary">
+          Your long-term portfolio · {formatCurrency(longTerm)}/mo
+        </p>
+      </div>
+      <p className="mb-3 text-[11px] text-text-muted">
+        {plan
+          ? `Screened ${plan.screened.toLocaleString()} US-listed stocks, ETFs and bond funds${
+              plan.considered ? `, ranked the ${plan.considered.toLocaleString()} that qualified` : ""
+            } for a ${horizonYears}-year horizon.`
+          : "Screening the US market…"}
+      </p>
+
+      {loading ? (
+        <div className="py-4">
+          <div className="flex items-center gap-2 text-sm text-text-muted">
+            <Loader2 size={15} className="animate-spin" /> Analyzing the market for you…
+          </div>
+          {slow && (
+            <p className="mt-2 text-[11px] leading-relaxed text-text-muted">
+              This first screen pulls a full day of data for every US-listed security, and the
+              market data feed limits how fast we can request it — so it can take a couple of
+              minutes the very first time. Later screens are near-instant.
+            </p>
+          )}
+        </div>
+      ) : !plan?.picks?.length ? (
+        <p className="py-3 text-xs text-text-muted">
+          No recommendation yet — add a monthly amount above and we&apos;ll build one.
+        </p>
+      ) : (
+        <div className="space-y-3">
+          {plan.picks.map((p) => (
+            <div key={p.ticker}>
+              <div className="flex items-center gap-3">
+                <span className="w-14 shrink-0 text-sm font-semibold text-text-primary">{p.ticker}</span>
+                <span className="min-w-0 flex-1">
+                  <span className="mb-0.5 flex items-center justify-between gap-2">
+                    <span className="truncate text-xs text-text-secondary">{p.name}</span>
+                    <span className="shrink-0 text-xs text-text-muted tabular-nums">
+                      <span className="font-semibold text-brand">{p.allocationPct}%</span>
+                      {" · "}
+                      {formatCurrency(p.dollarAmount)}
+                    </span>
+                  </span>
+                  <span className="block h-1.5 rounded-full bg-border-strong">
+                    <span
+                      className="block h-full rounded-full bg-brand"
+                      style={{ width: `${p.allocationPct}%` }}
+                    />
+                  </span>
+                </span>
+              </div>
+              <p className="mt-1 pl-[4.25rem] text-[11px] leading-relaxed text-text-muted">{p.why}</p>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* What about THIS person produced this list. Without it, a screened
+          portfolio is indistinguishable from a canned one. */}
+      {!loading && plan?.personalization?.length ? (
+        <div className="mt-3 rounded-xl border border-brand/20 bg-brand/5 p-3">
+          <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-brand">
+            Why these, for you
+          </p>
+          <ul className="space-y-1">
+            {plan.personalization.map((line) => (
+              <li key={line} className="text-[11px] leading-relaxed text-text-secondary">
+                • {line}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+
+      <p className="mt-3 flex items-start gap-1.5 text-[11px] text-text-muted">
+        <Info size={12} className="mt-0.5 shrink-0" />
+        <span>
+          Ordered largest position first. This is an educational prototype using paper money — not
+          licensed financial advice.
+        </span>
+      </p>
     </div>
   );
 }

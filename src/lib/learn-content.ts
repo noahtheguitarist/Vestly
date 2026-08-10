@@ -208,7 +208,7 @@ export const ARTICLES: Article[] = [
     title: "How we calculate your safe-to-invest number",
     summary: "The math behind the number on your Dashboard, made visible.",
     body: [
-      "We start with your monthly income and subtract fixed expenses and anything you've already committed to investing.",
+      "We start with your monthly income and subtract your fixed expenses.",
       "Before recommending you invest another dollar, we check two things: do you have a 3-6 month emergency fund, and do you have any high-interest debt (roughly 8%+ APR)? If either is unmet, your safe-to-invest number is $0 — not because we don't want you investing, but because paying down high-interest debt or building a safety net is almost always the better move first.",
       "Once both are covered, we take a conservative share of what's left over each month as your safe-to-invest amount, leaving room for the unexpected.",
     ],

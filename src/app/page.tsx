@@ -1,6 +1,13 @@
 import { redirect } from "next/navigation";
+import { currentSession } from "@/lib/auth/store";
 
-export default function RootPage() {
-  // Day trading is the main feature — land there. The gate bounces new users to onboarding.
-  redirect("/trade");
+export const dynamic = "force-dynamic";
+
+/**
+ * Signed-in users land on the combined dashboard; everyone else starts at
+ * onboarding and builds a plan before an account is created.
+ */
+export default async function RootPage() {
+  const session = await currentSession();
+  redirect(session ? "/dashboard" : "/onboarding");
 }

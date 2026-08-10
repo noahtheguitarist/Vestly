@@ -29,30 +29,53 @@ export function DashboardNews() {
     }
     let cancelled = false;
     setLoading(true);
-    Promise.all(
-      tickers.map((t) =>
-        fetch(`/api/market/news?ticker=${encodeURIComponent(t)}`)
-          .then((r) => r.json())
-          .then((d) => (d.news ?? []) as NewsItem[])
-          .catch(() => [] as NewsItem[]),
-      ),
-    )
-      .then((results) => {
+
+    /**
+     * Holdings news, then the market-wide feed as a floor.
+     *
+     * Sequential and capped at two tickers on purpose. Firing one request per
+     * holding put four rate-limited lookups in the queue at once, and on a
+     * five-a-minute budget they all timed out — which is why this card sat empty
+     * saying there was no news. Two is enough to be about *your* portfolio, and
+     * the market feed guarantees the card is never blank when news exists.
+     */
+    async function load() {
+      const collected: NewsItem[] = [];
+      for (const t of tickers.slice(0, 2)) {
+        try {
+          const d = await fetch(`/api/market/news?ticker=${encodeURIComponent(t)}`).then((r) =>
+            r.json(),
+          );
+          collected.push(...((d.news ?? []) as NewsItem[]));
+        } catch {
+          /* try the next ticker */
+        }
         if (cancelled) return;
-        const seen = new Set<string>();
-        const deduped = results
-          .flat()
-          .filter((n) => {
-            if (!n?.headline || seen.has(n.headline)) return false;
-            seen.add(n.headline);
-            return true;
-          })
-          .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-        setItems(deduped.slice(0, 6));
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
+      }
+
+      if (collected.length < 3) {
+        try {
+          const d = await fetch("/api/market/news").then((r) => r.json());
+          collected.push(...((d.news ?? []) as NewsItem[]));
+        } catch {
+          /* nothing more to add */
+        }
+      }
+      if (cancelled) return;
+
+      const seen = new Set<string>();
+      const deduped = collected
+        .filter((n) => {
+          if (!n?.headline || seen.has(n.headline)) return false;
+          seen.add(n.headline);
+          return true;
+        })
+        .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+      setItems(deduped.slice(0, 6));
+      setLoading(false);
+    }
+
+    void load();
     return () => {
       cancelled = true;
     };

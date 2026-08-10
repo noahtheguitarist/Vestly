@@ -124,6 +124,11 @@ export function historyForTimeframe(
       return sliceLast(full, 22);
     case "1Y":
       return sliceLast(full, 252);
+    case "5Y":
+      return sliceLast(full, 252 * 5);
+    // The sample series is only two years long, so anything past that is the
+    // whole thing. Live data comes from Yahoo, which really does go back decades.
+    case "10Y":
     case "ALL":
       return full;
   }
@@ -556,78 +561,182 @@ export function changeOverTimeframe(
 // Financial intake / Finances
 // ---------------------------------------------------------------------------
 
-export const DEBTS: DebtItem[] = [
-  { id: "debt-1", type: "Credit card", balance: 2100, apr: 22.9 },
-  { id: "debt-2", type: "Auto loan", balance: 8400, apr: 5.4 },
-];
+export const DEBTS: DebtItem[] = [];
 
+/**
+ * The starting intake for a brand-new user. Every money field is 0 on purpose —
+ * pre-filling an income or expense figure quietly tells the user what we expect
+ * them to earn and spend, and anchors them to a number that isn't theirs. The
+ * only pre-set values are neutral policy defaults (4-month emergency fund,
+ * 10-year horizon, medium tolerance, stable income) that the user can change.
+ */
 export const FINANCIAL_INTAKE: FinancialIntake = {
-  monthlyIncome: 6800,
-  fixedMonthlyExpenses: 3450,
-  currentSavings: 9200,
+  monthlyIncome: 0,
+  fixedMonthlyExpenses: 0,
+  currentSavings: 0,
   emergencyFundTargetMonths: 4,
   debts: DEBTS,
-  timeHorizonYears: 12,
-  existingInvestmentsValue: PORTFOLIO_TOTAL_VALUE,
+  timeHorizonYears: 10,
+  existingInvestmentsValue: 0,
+  existingHoldings: [],
   statedRiskTolerance: "medium",
   incomeStability: "stable",
-  monthlyAlreadyInvested: 600,
 };
+
+/** Total of everything the user told us they already own.
+ *
+ *  Reads the list rather than the denormalized total so it stays right for intakes
+ *  saved by an older version of the app, which have neither field. */
+export function existingInvestmentsTotal(intake: FinancialIntake): number {
+  const holdings = intake.existingHoldings ?? [];
+  if (holdings.length > 0) return holdings.reduce((s, h) => s + (h.value || 0), 0);
+  return intake.existingInvestmentsValue || 0;
+}
 
 export function emergencyFundTarget(intake: FinancialIntake): number {
   return intake.fixedMonthlyExpenses * intake.emergencyFundTargetMonths;
 }
 
-export function safeToInvest(intake: FinancialIntake): {
+export interface EmergencyFundStatus {
+  target: number;
+  /** Cash counted toward the fund — never more than the target itself. */
+  funded: number;
+  /** 0-1, capped at 1. Having extra cash doesn't make you "160% funded". */
+  pct: number;
+  /** Cash beyond the target, which is free to invest rather than reserved. */
+  surplus: number;
+  /** False until expenses are entered — there's nothing to size the fund against. */
+  sized: boolean;
+}
+
+/**
+ * A fund is either fully funded or it isn't. $10,000 against a $6,000 target is
+ * "$6,000 of $6,000 (100%)" with $4,000 surplus — not "$10,000 of $6,000", which
+ * reads like the target moved.
+ */
+export function emergencyFundStatus(intake: FinancialIntake): EmergencyFundStatus {
+  const target = emergencyFundTarget(intake);
+  if (target <= 0) {
+    return { target: 0, funded: 0, pct: 0, surplus: intake.currentSavings, sized: false };
+  }
+  const funded = Math.min(intake.currentSavings, target);
+  return {
+    target,
+    funded,
+    pct: Math.min(1, funded / target),
+    surplus: Math.max(0, intake.currentSavings - target),
+    sized: true,
+  };
+}
+
+export interface SafeToInvest {
+  /** Dollars a month that can go into investments. */
   amount: number;
+  /** Dollars a month that should go into the cash cushion first. */
+  toEmergencyFund: number;
+  /** Everything genuinely spare each month — the two above, added up. */
+  spare: number;
   emergencyFundGap: number;
   hasHighInterestDebt: boolean;
+  /** Why money is being held back. Empty when nothing is. */
   reasons: string[];
-} {
+  /** One line explaining the split, when there is one. */
+  splitNote?: string;
+}
+
+/**
+ * How much is genuinely free each month, and how it should be divided between
+ * finishing the emergency fund and investing.
+ *
+ * This used to return a flat $0 whenever the cushion was short by any amount at
+ * all, which produced the absurd case of someone $16 from a $12,000 target being
+ * told they could invest nothing. An unfinished cushion is a reason to split the
+ * money, not to refuse to invest: the split leans hard toward cash when the fund
+ * is nearly empty and evens out as it fills, so the safety net still gets built
+ * first without putting the whole plan on hold for months.
+ *
+ * High-interest debt is different and still stops investing outright. Paying down
+ * 22% APR is a guaranteed 22% return; no expected market return competes with
+ * that, so splitting would be advising someone into a worse outcome.
+ */
+export function safeToInvest(intake: FinancialIntake): SafeToInvest {
   const efTarget = emergencyFundTarget(intake);
   const emergencyFundGap = Math.max(0, efTarget - intake.currentSavings);
   const highInterestDebt = intake.debts.filter((d) => d.apr >= 8);
   const hasHighInterestDebt = highInterestDebt.length > 0;
   const reasons: string[] = [];
 
-  if (emergencyFundGap > 0) {
-    reasons.push(
-      `You're $${emergencyFundGap.toLocaleString(undefined, { maximumFractionDigits: 0 })} short of a ${intake.emergencyFundTargetMonths}-month emergency fund.`,
-    );
-  }
+  const discretionary = intake.monthlyIncome - intake.fixedMonthlyExpenses;
+  // Never commit the last dollar: the buffer is what stops a plan from breaking
+  // the first month something unexpected happens.
+  const spare = Math.max(0, Math.round(discretionary * 0.7));
+
   if (hasHighInterestDebt) {
     reasons.push(
-      `You're carrying ${highInterestDebt.map((d) => `${d.type} at ${d.apr}% APR`).join(", ")} — paying this down usually beats expected market returns.`,
+      `You're carrying ${highInterestDebt.map((d) => `${d.type} at ${d.apr}% APR`).join(", ")} — paying this down is a guaranteed return that beats what the market is expected to give you.`,
     );
+    return {
+      amount: 0,
+      toEmergencyFund: 0,
+      spare,
+      emergencyFundGap,
+      hasHighInterestDebt: true,
+      reasons,
+    };
   }
 
-  if (emergencyFundGap > 0 || hasHighInterestDebt) {
-    return { amount: 0, emergencyFundGap, hasHighInterestDebt, reasons };
+  if (emergencyFundGap > 0 && spare > 0) {
+    const funded = efTarget > 0 ? Math.min(1, intake.currentSavings / efTarget) : 1;
+    // Nearly empty cushion -> most of it goes to cash. Nearly full -> half and half.
+    const cushionShare = funded < 0.25 ? 0.8 : funded < 0.6 ? 0.65 : 0.5;
+    const toEmergencyFund = Math.min(emergencyFundGap, Math.round(spare * cushionShare));
+    const amount = Math.max(0, spare - toEmergencyFund);
+    const months = Math.ceil(emergencyFundGap / Math.max(1, toEmergencyFund));
+
+    return {
+      amount,
+      toEmergencyFund,
+      spare,
+      emergencyFundGap,
+      hasHighInterestDebt: false,
+      reasons: [],
+      splitNote:
+        `Your cushion is $${emergencyFundGap.toLocaleString(undefined, { maximumFractionDigits: 0 })} short, so ` +
+        `$${toEmergencyFund.toLocaleString()} a month goes there first — about ${months} month${months === 1 ? "" : "s"} ` +
+        `to finish it — and the remaining $${amount.toLocaleString()} is invested. You don't have to wait to start.`,
+    };
   }
 
-  const discretionary =
-    intake.monthlyIncome - intake.fixedMonthlyExpenses - intake.monthlyAlreadyInvested;
-  const amount = Math.max(0, Math.round(discretionary * 0.7));
-  return { amount, emergencyFundGap: 0, hasHighInterestDebt: false, reasons };
+  return {
+    amount: spare,
+    toEmergencyFund: 0,
+    spare,
+    emergencyFundGap: 0,
+    hasHighInterestDebt: false,
+    reasons: [],
+  };
 }
 
 // ---------------------------------------------------------------------------
 // Risk score
 // ---------------------------------------------------------------------------
 
-export const RISK_SCORE = 5; // 1-10
+export const RISK_SCORE = 6; // 1-10 — matches the "medium" default in the intake
+
+// Index 0 is unused padding so a score of 1 maps to index 1. Kept in sync with
+// RISK_FACTORS in risk-scoring.ts, which owns the return/confidence numbers.
 export const RISK_LABELS = [
-  "Very Conservative",
-  "Very Conservative",
+  "Capital preservation",
+  "Capital preservation",
+  "Very conservative",
   "Conservative",
-  "Moderately Conservative",
+  "Moderately conservative",
   "Balanced",
-  "Balanced",
-  "Moderately Growth",
+  "Balanced growth",
   "Growth",
-  "Aggressive Growth",
-  "Very Aggressive",
-  "Very Aggressive",
+  "Aggressive growth",
+  "Very aggressive",
+  "Maximum growth",
 ] as const;
 
 export function riskLabelForScore(score: number): string {
@@ -638,12 +747,22 @@ export function riskLabelForScore(score: number): string {
 // Goals
 // ---------------------------------------------------------------------------
 
-export const GOALS: Goal[] = [
+/**
+ * Illustrative goals for the static demo surfaces only — the weekly-email preview
+ * and the chat widget's sample context.
+ *
+ * A real user's goal list starts EMPTY (see `goals-store.ts`). Seeding the app with
+ * a house deposit and a retirement target the user never mentioned invents a
+ * financial life for them, and then reports progress against it — which is worse
+ * than showing nothing at all.
+ */
+export const SAMPLE_GOALS: Goal[] = [
   {
     id: "goal-house",
     name: "House down payment",
     targetAmount: 60000,
     currentAmount: 18400,
+    allocationPct: 25,
     targetDate: isoDate(daysAgo(-5 * 365)),
     timeHorizonLabel: "5 years",
     linkedHoldingTickers: ["BND", "VTI"],
@@ -653,6 +772,7 @@ export const GOALS: Goal[] = [
     name: "Retirement",
     targetAmount: 1_500_000,
     currentAmount: PORTFOLIO_TOTAL_VALUE,
+    allocationPct: 60,
     targetDate: isoDate(daysAgo(-28 * 365)),
     timeHorizonLabel: "28 years",
     linkedHoldingTickers: ["VTI", "VXUS", "AAPL", "MSFT"],
@@ -662,6 +782,7 @@ export const GOALS: Goal[] = [
     name: "Emergency fund",
     targetAmount: emergencyFundTarget(FINANCIAL_INTAKE),
     currentAmount: FINANCIAL_INTAKE.currentSavings,
+    allocationPct: 0,
     targetDate: isoDate(daysAgo(-180)),
     timeHorizonLabel: "6 months",
     linkedHoldingTickers: [],

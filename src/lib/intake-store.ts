@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { FINANCIAL_INTAKE } from "./mock-data";
+import { markLocalChange } from "./auth/local-state";
 import type { FinancialIntake } from "./types";
 
 const STORAGE_KEY = "ia-financial-intake";
@@ -24,6 +25,7 @@ export function useIntake() {
     setIntake(next);
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+      markLocalChange();
     } catch {
       // non-critical for a prototype
     }

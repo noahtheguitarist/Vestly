@@ -1,20 +1,55 @@
 import { NextResponse } from "next/server";
-import { getIntraday, type Candle } from "@/lib/market-data/provider";
+import { marketUniverse, intradayBars, warmReference, type Bar } from "@/lib/market-data/universe";
+import { scanMarket, type Candidate } from "@/lib/screening/day-trading";
+import { synthIntraday } from "@/lib/screening/synth-intraday";
+import { estimatedWaitMs } from "@/lib/market-data/rate-limit";
 
 export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
 
-// Liquid, actively-traded names the auto-trader scans. A full 10,000-ticker live scan isn't
-// feasible on standard data plans, so we watch a broad set of the most tradeable stocks.
-const UNIVERSE = ["AAPL", "TSLA", "NVDA", "AMD", "MSFT", "AMZN", "META", "GOOGL"];
+export interface ScanCandidate extends Candidate {
+  bars: Bar[];
+  /** "live" when these are real minute bars; "simulated" when calibrated from the
+   *  ticker's real daily statistics because intraday data wasn't available. */
+  barSource: "live" | "simulated";
+}
 
 export async function GET() {
-  const results: Array<{ ticker: string; bars: Candle[] }> = [];
-  let source: "live" | "sample" = "sample";
-  // Sequential to respect rate limits.
-  for (const ticker of UNIVERSE) {
-    const { source: s, bars } = await getIntraday(ticker);
-    if (s === "live") source = "live";
-    if (bars.length > 40) results.push({ ticker, bars });
+  warmReference();
+
+  const universe = await marketUniverse();
+  const scan = scanMarket(universe, 5);
+
+  // Real minute bars for the finalists, budget permitting. The rate limiter is
+  // shared app-wide, so we only wait for it when a slot is actually free — anything
+  // else falls back to a path calibrated from that ticker's real daily numbers.
+  const results: ScanCandidate[] = [];
+  for (const c of scan.candidates) {
+    let bars: Bar[] | null = null;
+    if (estimatedWaitMs() < 1_500) {
+      bars = await intradayBars(c.ticker, 5);
+    }
+    const usable = bars && bars.length > 60;
+    results.push({
+      ...c,
+      bars: usable
+        ? bars!
+        : synthIntraday({
+            ticker: c.ticker,
+            price: c.price,
+            atrPct: c.metrics.atrPct,
+            gapPct: c.metrics.gapPct,
+            volume: c.metrics.dollarVolume / Math.max(1, c.price),
+          }),
+      barSource: usable ? "live" : "simulated",
+    });
   }
-  return NextResponse.json({ source, results });
+
+  return NextResponse.json({
+    source: scan.source,
+    screened: scan.screened,
+    asOf: scan.asOf,
+    stale: scan.stale,
+    candidates: results,
+  });
 }

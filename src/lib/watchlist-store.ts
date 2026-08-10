@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { WATCHLIST_TICKERS } from "./mock-data";
+import { markLocalChange } from "./auth/local-state";
 
 const STORAGE_KEY = "ia-watchlist";
 
@@ -27,6 +28,7 @@ export function useWatchlist() {
     setTickers(next);
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+      markLocalChange();
     } catch {
       // non-critical for a prototype
     }

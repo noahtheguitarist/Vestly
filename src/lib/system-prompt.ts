@@ -1,6 +1,6 @@
 import {
   FINANCIAL_INTAKE,
-  GOALS,
+  SAMPLE_GOALS,
   HOLDINGS,
   PORTFOLIO_TOTAL_VALUE,
   CASH_UNINVESTED,
@@ -62,7 +62,7 @@ export function buildSystemPrompt(pageContext: { pageLabel?: string; ticker?: st
     return `- ${h.ticker} (${sec?.name ?? h.ticker}): ${formatCurrency(value)}, target allocation ${h.allocationTargetPct}%. Why it's held: ${h.whyRecommended}`;
   }).join("\n");
 
-  const goalsSummary = GOALS.map(
+  const goalsSummary = SAMPLE_GOALS.map(
     (g) =>
       `- ${g.name}: ${formatCurrency(g.currentAmount)} of ${formatCurrency(g.targetAmount)} target, ${g.timeHorizonLabel} horizon.`,
   ).join("\n");

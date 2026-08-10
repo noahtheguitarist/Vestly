@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { USER_PROFILE } from "./mock-data";
+import { markLocalChange } from "./auth/local-state";
 import type { UserProfile } from "./types";
 
 const STORAGE_KEY = "ia-user-profile";
@@ -24,6 +25,7 @@ export function useProfile() {
     setProfile(next);
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+      markLocalChange();
     } catch {
       // non-critical for a prototype
     }

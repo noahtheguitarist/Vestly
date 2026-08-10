@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { resolveSecurity } from "@/lib/market-data/provider";
+import { recentlyRateLimited } from "@/lib/market-data/polygon";
 
 export const runtime = "nodejs";
 
@@ -12,6 +13,19 @@ export async function GET(request: Request) {
 
   const resolved = await resolveSecurity(ticker);
   if (!resolved) {
+    // A throttled lookup is not a missing security. Returning 404 for both is what
+    // made a perfectly real ticker render as "page not found" whenever the market
+    // data quota was momentarily exhausted.
+    if (recentlyRateLimited()) {
+      return NextResponse.json(
+        {
+          error: "Market data is rate-limited right now.",
+          retryable: true,
+          ticker: ticker.toUpperCase(),
+        },
+        { status: 503 },
+      );
+    }
     return NextResponse.json({ error: `No data for ${ticker.toUpperCase()}.` }, { status: 404 });
   }
 

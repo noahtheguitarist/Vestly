@@ -17,10 +17,11 @@ import { Card, CardHeader } from "@/components/ui/Card";
 import { ChangeBadge } from "@/components/ui/ChangeBadge";
 import { PerformanceChart } from "@/components/charts/PerformanceChart";
 import { TimeframeToggle } from "@/components/charts/TimeframeToggle";
+import { ComparePanel } from "@/components/markets/ComparePanel";
+import { ProjectionCard } from "@/components/markets/ProjectionCard";
 import { getSecurity, historyForTimeframe, HOLDINGS, changeOverTimeframe } from "@/lib/mock-data";
-import { securityOutlook } from "@/lib/outlook";
 import { formatCompactNumber, formatCurrency, formatDate, formatPct } from "@/lib/format";
-import type { NewsItem, Security, Timeframe } from "@/lib/types";
+import type { NewsItem, PricePoint, Security, Timeframe } from "@/lib/types";
 import { useAnnouncePage } from "@/lib/page-context";
 import { useWatchlist } from "@/lib/watchlist-store";
 import { openChatWithPrompt } from "@/lib/chat-bus";
@@ -44,35 +45,92 @@ export default function SecurityDetailPage({
   const [tradeOpen, setTradeOpen] = useState(false);
   const [security, setSecurity] = useState<Security | null | undefined>(mock ?? undefined);
   const [source, setSource] = useState<"live" | "sample">("sample");
+  const [throttled, setThrottled] = useState(false);
   const [news, setNews] = useState<NewsItem[]>([]);
+  const [liveHistory, setLiveHistory] = useState<PricePoint[] | null>(null);
+  const [historyFrom, setHistoryFrom] = useState<string | null>(null);
 
-  // Resolve the security (mock tickers get live numbers overlaid; unknown tickers come fully from Polygon).
+  // Price history for whichever range is selected. Long ranges come from Yahoo,
+  // which reaches back to the listing date rather than the two years the
+  // market-data plan returns.
   useEffect(() => {
     let cancelled = false;
-    fetch(`/api/market/security?ticker=${encodeURIComponent(upper)}`)
-      .then(async (r) => {
-        if (r.ok) {
-          const data = await r.json();
-          if (!cancelled) {
-            setSecurity(data.security);
-            setSource(data.source);
-          }
-        } else if (r.status === 404 && !mock) {
-          if (!cancelled) setSecurity(null);
-        }
+    setLiveHistory(null);
+    fetch(
+      `/api/market/history?ticker=${encodeURIComponent(upper)}&tf=${timeframe}` +
+        `&benchmark=${showBenchmark ? 1 : 0}`,
+    )
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (cancelled || !d?.series?.length) return;
+        setLiveHistory(
+          d.series.map((p: { date: string; value: number; benchmarkValue?: number }) => ({
+            date: p.date,
+            value: p.value,
+            benchmarkValue: p.benchmarkValue ?? p.value,
+          })),
+        );
+        setHistoryFrom(d.firstDate ?? null);
       })
       .catch(() => {
-        /* keep mock or loading state */
+        /* the embedded series still renders */
       });
     return () => {
       cancelled = true;
+    };
+  }, [upper, timeframe, showBenchmark]);
+
+  // Resolve the security (mock tickers get live numbers overlaid; unknown tickers come fully from Polygon).
+  // A 503 means the market-data quota is momentarily exhausted, not that the ticker
+  // is bogus — so it backs off and retries rather than rendering "page not found".
+  useEffect(() => {
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout>;
+
+    // The free market-data tier allows only a handful of requests a minute, so a
+    // cold lookup can legitimately sit in a queue. Explain that rather than showing
+    // a spinner that looks stuck.
+    const slowTimer = setTimeout(() => {
+      if (!cancelled) setThrottled(true);
+    }, 5000);
+
+    function load(attempt: number) {
+      fetch(`/api/market/security?ticker=${encodeURIComponent(upper)}`)
+        .then(async (r) => {
+          if (cancelled) return;
+          if (r.ok) {
+            const data = await r.json();
+            setSecurity(data.security);
+            setSource(data.source);
+            setThrottled(false);
+            clearTimeout(slowTimer);
+            return;
+          }
+          if (r.status === 503 && attempt < 4) {
+            setThrottled(true);
+            // Polygon's window is a minute wide; spread retries across it.
+            timer = setTimeout(() => load(attempt + 1), 15_000);
+            return;
+          }
+          if (r.status === 404 && !mock) setSecurity(null);
+        })
+        .catch(() => {
+          /* keep mock or loading state */
+        });
+    }
+
+    load(0);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+      clearTimeout(slowTimer);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [upper]);
 
   useEffect(() => {
     let cancelled = false;
-    fetch(`/api/market/news?ticker=${encodeURIComponent(upper)}`)
+    fetch(`/api/market/news?ticker=${encodeURIComponent(upper)}&name=${encodeURIComponent(security?.name ?? upper)}`)
       .then((r) => r.json())
       .then((d) => {
         if (!cancelled) setNews(d.news ?? []);
@@ -84,16 +142,22 @@ export default function SecurityDetailPage({
   }, [upper]);
 
   if (security === null) notFound();
-  if (security === undefined) return <DetailSkeleton ticker={upper} />;
+  if (security === undefined) return <DetailSkeleton ticker={upper} throttled={throttled} />;
 
-  const history = historyForTimeframe(security.history, timeframe, security.ticker);
+  // Real history for the selected range, with the embedded series as the fallback.
+  // The security payload only carries what Polygon's free tier returns (about two
+  // years), so 5Y/10Y/Max would otherwise flat-line into simulated data — the
+  // whole point of the longer buttons is that they show real decades.
+  const history =
+    liveHistory && liveHistory.length > 1
+      ? liveHistory
+      : historyForTimeframe(security.history, timeframe, security.ticker);
   const { pctChange } = changeOverTimeframe(history);
   const holding = HOLDINGS.find((h) => h.ticker === security.ticker);
   const watched = isWatched(security.ticker);
   const positive = security.changeDay >= 0;
   const hasNarrative = Boolean(security.description) || security.catalystsUp.length > 0;
   const owned = sharesOwned(security.ticker);
-  const outlook = securityOutlook(security);
 
   return (
     <div className="mx-auto max-w-4xl space-y-5">
@@ -205,6 +269,12 @@ export default function SecurityDetailPage({
         />
         <div className="mt-2 text-xs text-text-muted">
           {formatPct(pctChange, { showSign: true })} over this range
+          {/* What the chart actually covers. "Max" means different things for a
+              1984 listing and a 2021 IPO, and saying so is more useful than a
+              label that implies the same span for both. */}
+          {liveHistory && historyFrom && (timeframe === "ALL" || timeframe === "10Y") && (
+            <> · from {formatDate(historyFrom, { month: "short", year: "numeric" })}</>
+          )}
           {security.historicalAnnualReturnPct !== 0 && (
             <>
               {" "}
@@ -213,6 +283,15 @@ export default function SecurityDetailPage({
             </>
           )}
         </div>
+      </Card>
+
+      {/* Compare against the benchmark or any other US security */}
+      <Card>
+        <CardHeader
+          title="Compare"
+          subtitle="Line this up against the S&P 500 or any other stock, ETF or fund"
+        />
+        <ComparePanel baseTicker={upper} />
       </Card>
 
       {/* Key stats */}
@@ -244,50 +323,7 @@ export default function SecurityDetailPage({
         </dl>
       </Card>
 
-      {/* Projected outlook with risk band */}
-      <Card>
-        <CardHeader
-          title="Projected 1-year outlook"
-          subtitle="A plain illustration from typical history — not a guarantee"
-        />
-        <div className="flex flex-wrap items-end gap-x-6 gap-y-2">
-          <div>
-            <p className="text-xs text-text-muted">Central projection</p>
-            <p className="stat-num text-3xl font-medium text-text-primary">
-              {formatPct(outlook.expectedPct, { showSign: true, digits: 1 })}
-            </p>
-          </div>
-          <div>
-            <p className="text-xs text-text-muted">Likely range ({outlook.tier} risk)</p>
-            <p className="text-lg font-semibold text-text-primary tabular-nums">
-              {formatPct(outlook.lowPct, { showSign: true, digits: 0 })} to{" "}
-              {formatPct(outlook.highPct, { showSign: true, digits: 0 })}
-            </p>
-          </div>
-        </div>
-
-        {/* range bar */}
-        <div className="mt-4">
-          <div className="relative h-2 rounded-full bg-gradient-to-r from-status-critical/40 via-border-strong to-status-good/40">
-            <div
-              className="absolute top-1/2 h-3.5 w-0.5 -translate-y-1/2 rounded bg-text-primary"
-              style={{ left: "50%" }}
-            />
-          </div>
-          <div className="mt-1 flex justify-between text-[11px] text-text-muted">
-            <span>Worse year</span>
-            <span>Expected</span>
-            <span>Better year</span>
-          </div>
-        </div>
-
-        <p className="mt-4 text-xs leading-relaxed text-text-secondary">
-          Higher-return investments come with wider swings. Most one-year outcomes for a{" "}
-          {outlook.tier.toLowerCase()}-risk holding like this have landed inside this range, but any
-          single year can fall outside it — a real loss is always possible. This is projected from
-          past behavior, not a promise about the future.
-        </p>
-      </Card>
+      <ProjectionCard security={security} />
 
       {/* AI summary module */}
       <Card>
@@ -424,7 +460,7 @@ function rangeText(security: Security): string {
   )}`;
 }
 
-function DetailSkeleton({ ticker }: { ticker: string }) {
+function DetailSkeleton({ ticker, throttled }: { ticker: string; throttled?: boolean }) {
   return (
     <div className="mx-auto max-w-4xl space-y-5">
       <Link href="/markets" className="inline-flex items-center gap-1 text-xs text-text-muted hover:text-text-primary">
@@ -434,6 +470,13 @@ function DetailSkeleton({ ticker }: { ticker: string }) {
         <Loader2 size={18} className="animate-spin" />
         <span className="text-sm">Loading {ticker}…</span>
       </div>
+      {throttled && (
+        <p className="max-w-lg text-xs leading-relaxed text-text-muted">
+          Waiting on the market data feed — the free plan allows only a few requests a minute, so
+          the first load of a new ticker can take up to a minute. This isn&apos;t a problem with{" "}
+          {ticker}, and it&apos;ll be instant next time.
+        </p>
+      )}
       <Card>
         <div className="h-[260px] animate-pulse rounded-lg bg-surface" />
       </Card>

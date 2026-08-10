@@ -2,13 +2,15 @@
 
 import type { Timeframe } from "@/lib/types";
 
-const OPTIONS: Timeframe[] = ["1D", "1W", "1M", "1Y", "ALL"];
+const OPTIONS: Timeframe[] = ["1D", "1W", "1M", "1Y", "5Y", "10Y", "ALL"];
 const LABELS: Record<Timeframe, string> = {
   "1D": "Day",
   "1W": "Week",
   "1M": "Month",
   "1Y": "Year",
-  ALL: "All-Time",
+  "5Y": "5Y",
+  "10Y": "10Y",
+  ALL: "Max",
 };
 
 export function TimeframeToggle({

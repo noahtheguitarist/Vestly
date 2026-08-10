@@ -23,6 +23,14 @@ export function RiskSlider({
           className="absolute inset-y-0 left-0 rounded-full bg-brand"
           style={{ width: `${pct}%` }}
         />
+        {/* The visible thumb is always the div below, so the knob sits at exactly the
+            same spot whether or not the control is draggable. In interactive mode a
+            transparent range input is laid over the track to capture drag, keyboard
+            and click-to-jump for free — a bare div would handle none of those. */}
+        <div
+          className="pointer-events-none absolute top-1/2 h-4 w-4 -translate-y-1/2 -translate-x-1/2 rounded-full border-2 border-brand bg-white shadow"
+          style={{ left: `${pct}%` }}
+        />
         {interactive && (
           <input
             type="range"
@@ -31,13 +39,8 @@ export function RiskSlider({
             step={1}
             value={value}
             onChange={(e) => onChange?.(Number(e.target.value))}
-            className="absolute inset-0 h-2 w-full cursor-pointer appearance-none bg-transparent [&::-webkit-slider-thumb]:h-5 [&::-webkit-slider-thumb]:w-5 [&::-webkit-slider-thumb]:-translate-y-1/2 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:border-2 [&::-webkit-slider-thumb]:border-brand [&::-webkit-slider-thumb]:bg-white [&::-webkit-slider-thumb]:shadow"
-          />
-        )}
-        {!interactive && (
-          <div
-            className="absolute top-1/2 h-4 w-4 -translate-y-1/2 -translate-x-1/2 rounded-full border-2 border-brand bg-white shadow"
-            style={{ left: `${pct}%` }}
+            aria-label="Risk position"
+            className="absolute -inset-y-2 inset-x-0 w-full cursor-pointer appearance-none bg-transparent opacity-0"
           />
         )}
       </div>

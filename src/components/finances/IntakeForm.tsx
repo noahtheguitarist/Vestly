@@ -2,7 +2,8 @@
 
 import { useState } from "react";
 import { Plus, Trash2 } from "lucide-react";
-import type { DebtItem, FinancialIntake } from "@/lib/types";
+import { ExistingHoldings } from "./ExistingHoldings";
+import type { DebtItem, ExistingHolding, FinancialIntake } from "@/lib/types";
 
 function Field({
   label,
@@ -25,6 +26,38 @@ function Field({
 const inputClass =
   "w-full rounded-lg border border-border-strong bg-surface px-3 py-2 text-sm text-text-primary focus:outline-none focus:ring-2 focus:ring-brand/40";
 
+/**
+ * A money input that renders 0 as an empty box with a "0" placeholder rather than
+ * a typed-in zero. A pre-filled figure — any figure — reads as an expectation of
+ * what the user should be earning or spending, so we show nothing until they say.
+ */
+function MoneyInput({
+  value,
+  onChange,
+  prefix = "$",
+}: {
+  value: number;
+  onChange: (n: number) => void;
+  prefix?: string;
+}) {
+  return (
+    <span className="relative block">
+      <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-sm text-text-muted">
+        {prefix}
+      </span>
+      <input
+        type="number"
+        min={0}
+        inputMode="decimal"
+        placeholder="0"
+        className={`${inputClass} pl-7`}
+        value={value === 0 ? "" : value}
+        onChange={(e) => onChange(e.target.value === "" ? 0 : Number(e.target.value))}
+      />
+    </span>
+  );
+}
+
 export function IntakeForm({
   value,
   onSubmit,
@@ -38,6 +71,16 @@ export function IntakeForm({
 
   function set<K extends keyof FinancialIntake>(key: K, val: FinancialIntake[K]) {
     setForm((f) => ({ ...f, [key]: val }));
+  }
+
+  /** Keeps the denormalized total in step with the list, so nothing downstream
+   *  has to remember to re-derive it. */
+  function setHoldings(next: ExistingHolding[]) {
+    setForm((f) => ({
+      ...f,
+      existingHoldings: next,
+      existingInvestmentsValue: next.reduce((s, h) => s + h.value, 0),
+    }));
   }
 
   function updateDebt(id: string, patch: Partial<DebtItem>) {
@@ -68,31 +111,16 @@ export function IntakeForm({
     >
       <div className="grid gap-4 sm:grid-cols-2">
         <Field label="Monthly income (after tax)">
-          <input
-            type="number"
-            min={0}
-            className={inputClass}
-            value={form.monthlyIncome}
-            onChange={(e) => set("monthlyIncome", Number(e.target.value))}
-          />
+          <MoneyInput value={form.monthlyIncome} onChange={(n) => set("monthlyIncome", n)} />
         </Field>
         <Field label="Fixed monthly expenses" hint="Rent/mortgage, utilities, insurance, minimum debt payments">
-          <input
-            type="number"
-            min={0}
-            className={inputClass}
+          <MoneyInput
             value={form.fixedMonthlyExpenses}
-            onChange={(e) => set("fixedMonthlyExpenses", Number(e.target.value))}
+            onChange={(n) => set("fixedMonthlyExpenses", n)}
           />
         </Field>
         <Field label="Current savings / cash on hand">
-          <input
-            type="number"
-            min={0}
-            className={inputClass}
-            value={form.currentSavings}
-            onChange={(e) => set("currentSavings", Number(e.target.value))}
-          />
+          <MoneyInput value={form.currentSavings} onChange={(n) => set("currentSavings", n)} />
         </Field>
         <Field label="Emergency fund target" hint="Months of expenses to keep in cash before investing">
           <select
@@ -106,15 +134,6 @@ export function IntakeForm({
               </option>
             ))}
           </select>
-        </Field>
-        <Field label="Already investing / month" hint="Automatic contributions you've already committed to">
-          <input
-            type="number"
-            min={0}
-            className={inputClass}
-            value={form.monthlyAlreadyInvested}
-            onChange={(e) => set("monthlyAlreadyInvested", Number(e.target.value))}
-          />
         </Field>
         <Field label="Time horizon" hint="Years until you expect to need this money">
           <input
@@ -149,6 +168,8 @@ export function IntakeForm({
           </select>
         </Field>
       </div>
+
+      <ExistingHoldings holdings={form.existingHoldings ?? []} onChange={setHoldings} />
 
       <div>
         <div className="mb-2 flex items-center justify-between">

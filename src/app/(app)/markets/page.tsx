@@ -92,6 +92,41 @@ export default function MarketsPage() {
     [tab],
   );
 
+  /**
+   * Live quotes for the trending names, keyed by ticker.
+   *
+   * The curated list is a fixed set of well-known tickers, but its prices were the
+   * reference figures baked into the sample data — so the landing page sat under a
+   * green "Live data" badge quoting a months-old price for NVDA. The names stay
+   * curated; the numbers come from the market.
+   */
+  const [quotes, setQuotes] = useState<Record<string, Partial<SearchResult>>>({});
+  const [quotesLive, setQuotesLive] = useState(false);
+  useEffect(() => {
+    if (source !== "live" || trending.length === 0) return;
+    let cancelled = false;
+    // One request for the whole row, not one per ticker: eight separate lookups
+    // would be two full minutes of the app's five-a-minute request budget.
+    void fetch(`/api/market/quotes?tickers=${trending.map((s) => s.ticker).join(",")}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (cancelled || !d?.quotes) return;
+        setQuotes(d.quotes);
+        setQuotesLive(d.source === "live");
+      })
+      .catch(() => {
+        /* the reference prices stay, badged below */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [trending, source]);
+
+  const trendingRows = useMemo(
+    () => trending.map((s) => ({ ...s, ...(quotes[s.ticker] ?? {}) })),
+    [trending, quotes],
+  );
+
   return (
     <div className="mx-auto max-w-5xl space-y-5">
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -140,10 +175,17 @@ export default function MarketsPage() {
 
       {!query && (
         <Card padded={false} className="overflow-hidden">
-          <div className="border-b border-border px-4 py-3 md:px-5">
+          <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-border px-4 py-3 md:px-5">
             <h2 className="text-sm font-semibold">Trending / most-viewed</h2>
+            <span className="text-[11px] text-text-muted">
+              {source !== "live"
+                ? "Reference prices — no market-data key configured"
+                : quotesLive
+                  ? "Live prices"
+                  : "Fetching live prices…"}
+            </span>
           </div>
-          <SecurityTable items={trending} type={tab} />
+          <SecurityTable items={trendingRows} type={tab} />
         </Card>
       )}
 

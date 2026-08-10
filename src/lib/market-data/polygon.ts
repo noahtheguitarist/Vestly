@@ -2,8 +2,17 @@
 // it reads POLYGON_API_KEY and must stay on the server (API routes only).
 import "server-only";
 import type { NewsItem, PricePoint, Security, SecurityType, Timeframe } from "@/lib/types";
+import { noteRateLimited, scheduled } from "./rate-limit";
 
 const BASE = "https://api.polygon.io";
+
+/** Set when Polygon last refused a request for quota reasons, so routes can tell
+ *  "this ticker doesn't exist" apart from "we're throttled right now". */
+let lastRateLimitAt = 0;
+
+export function recentlyRateLimited(withinMs = 90_000): boolean {
+  return Date.now() - lastRateLimitAt < withinMs;
+}
 
 function apiKey(): string | undefined {
   return process.env.POLYGON_API_KEY?.trim() || undefined;
@@ -13,7 +22,17 @@ export function isLiveEnabled(): boolean {
   return Boolean(apiKey());
 }
 
-async function pg<T>(path: string, params: Record<string, string | number> = {}): Promise<T | null> {
+/**
+ * Every Polygon call in this module is queued behind the SAME token bucket the
+ * whole-market screener uses.
+ *
+ * This used to call fetch directly. Polygon's free tier allows a handful of
+ * requests per minute across the entire key, so an unthrottled quote/history/news
+ * burst raced the screener's queue, got a 429, and returned null — which callers
+ * could only read as "no such ticker". The visible symptom was a hard 404 on any
+ * security that wasn't in the bundled sample data.
+ */
+async function pgRaw<T>(path: string, params: Record<string, string | number>): Promise<T | null> {
   const key = apiKey();
   if (!key) return null;
   const url = new URL(BASE + path);
@@ -24,11 +43,64 @@ async function pg<T>(path: string, params: Record<string, string | number> = {})
       // Short server cache to soften rate limits without going stale.
       next: { revalidate: 60 },
     });
+    if (res.status === 429) {
+      lastRateLimitAt = Date.now();
+      // Back the shared queue off rather than letting the next caller hit the same wall.
+      noteRateLimited();
+      return null;
+    }
     if (!res.ok) return null;
     return (await res.json()) as T;
   } catch {
     return null;
   }
+}
+
+// In-process response cache, keyed by full request URL.
+//
+// This exists to protect the rate-limit budget, not just latency: a queued call
+// consumes a token even when the underlying fetch would have been served from
+// Next's HTTP cache. Since every security page re-requests the same SPY benchmark
+// series, that alone was burning a large share of a four-per-minute budget on
+// data the process already had.
+const responseCache = new Map<string, { at: number; value: unknown }>();
+const inFlight = new Map<string, Promise<unknown>>();
+const DEFAULT_TTL_MS = 60_000;
+
+function cacheKey(path: string, params: Record<string, string | number>): string {
+  const entries = Object.entries(params).sort(([a], [b]) => a.localeCompare(b));
+  return path + "?" + entries.map(([k, v]) => `${k}=${v}`).join("&");
+}
+
+/** Everything in this module backs a screen the user is currently waiting on, so it
+ *  takes priority over the background whole-market screen. */
+function pg<T>(
+  path: string,
+  params: Record<string, string | number> = {},
+  ttlMs = DEFAULT_TTL_MS,
+): Promise<T | null> {
+  const key = cacheKey(path, params);
+
+  const hit = responseCache.get(key);
+  if (hit && Date.now() - hit.at < ttlMs) return Promise.resolve(hit.value as T | null);
+
+  // Collapse concurrent identical requests: three widgets asking for the same
+  // series on one page should cost one token, not three.
+  const pending = inFlight.get(key);
+  if (pending) return pending as Promise<T | null>;
+
+  const p = scheduled(() => pgRaw<T>(path, params), { priority: "interactive" })
+    .then((value) => {
+      // Only cache successes; a null from a 429 must not be remembered as an answer.
+      if (value !== null) responseCache.set(key, { at: Date.now(), value });
+      return value;
+    })
+    .finally(() => {
+      inFlight.delete(key);
+    });
+
+  inFlight.set(key, p);
+  return p;
 }
 
 function mapType(polygonType?: string): SecurityType {
@@ -158,8 +230,17 @@ const TF_RANGE: Record<Timeframe, { mult: number; span: string; days: number }> 
   "1W": { mult: 1, span: "hour", days: 8 },
   "1M": { mult: 1, span: "day", days: 35 },
   "1Y": { mult: 1, span: "day", days: 370 },
-  ALL: { mult: 1, span: "week", days: 365 * 10 },
+  "5Y": { mult: 1, span: "day", days: 365 * 5 },
+  "10Y": { mult: 1, span: "week", days: 365 * 10 },
+  // Requests back to 1990 so "all time" really means since listing. How far back
+  // the data actually goes depends on the plan — the UI reports the true first
+  // date returned rather than implying more history than exists.
+  ALL: { mult: 1, span: "week", days: 365 * 36 },
 };
+
+/** The benchmark series is the same for every security on every page, so it is worth
+ *  holding far longer than a per-ticker response. */
+const BENCHMARK_TTL_MS = 15 * 60_000;
 
 async function fetchBars(
   ticker: string,
@@ -168,9 +249,11 @@ async function fetchBars(
   from: Date,
   to: Date,
 ): Promise<Array<{ t: number; c: number }> | null> {
+  const upper = ticker.toUpperCase();
   const data = await pg<{ results?: Array<{ t: number; c: number }> }>(
-    `/v2/aggs/ticker/${ticker.toUpperCase()}/range/${mult}/${span}/${ymd(from)}/${ymd(to)}`,
+    `/v2/aggs/ticker/${upper}/range/${mult}/${span}/${ymd(from)}/${ymd(to)}`,
     { adjusted: "true", sort: "asc", limit: 50000 },
+    upper === "SPY" ? BENCHMARK_TTL_MS : DEFAULT_TTL_MS,
   );
   return data?.results?.length ? data.results.map((r) => ({ t: r.t, c: r.c })) : null;
 }
@@ -274,12 +357,24 @@ export async function pgNews(ticker: string, limit = 8): Promise<NewsItem[] | nu
 // Compose a full Security from live parts (AI-authored fields left empty)
 // ---------------------------------------------------------------------------
 
-export async function pgBuildSecurity(ticker: string): Promise<Security | null> {
-  const [quote, details, history] = await Promise.all([
-    pgQuote(ticker),
+export async function pgBuildSecurity(
+  ticker: string,
+  /** Long history from Yahoo, when the caller already has it. Passing it in both
+   *  saves a request token and gets the security a series that predates the free
+   *  tier's two-year horizon. */
+  presetHistory?: PricePoint[] | null,
+): Promise<Security | null> {
+  // Deliberately NOT fetching the snapshot up front. On the free tier the snapshot
+  // is delayed anyway, and `quoteFromHistory` derives the same price and daily move
+  // from the history series we already need — so asking for both spent a third of a
+  // minute's entire request budget to learn something we already knew. The snapshot
+  // is only worth a token when history didn't come back at all.
+  const [details, ownHistory] = await Promise.all([
     pgDetails(ticker),
-    pgDailyHistory(ticker, 3),
+    presetHistory?.length ? Promise.resolve(null) : pgDailyHistory(ticker, 3),
   ]);
+  const history = presetHistory?.length ? presetHistory : ownHistory;
+  const quote = history ? null : await pgQuote(ticker);
   if (!quote && !history) return null;
 
   const derived = quoteFromHistory(history);

@@ -21,6 +21,8 @@ import {
   pgIntraday,
   quoteFromHistory,
 } from "./polygon";
+import { estimatedWaitMs } from "./rate-limit";
+import { yahooDailyHistory, yahooQuote } from "./yahoo";
 
 export type DataSource = "live" | "sample";
 
@@ -55,6 +57,54 @@ function mockSearch(query: string, type?: SecurityType): SearchResult[] {
     }));
 }
 
+export interface QuotesResponse {
+  source: DataSource;
+  quotes: Record<string, { price: number; changeDay: number; changeDayPct: number }>;
+}
+
+/** Live prices for a list of tickers, in one request. Falls back to the sample
+ *  reference prices for anything the live snapshot didn't cover. */
+export async function quotesFor(tickers: string[]): Promise<QuotesResponse> {
+  const quotes: QuotesResponse["quotes"] = {};
+  let live = false;
+
+  if (isLiveEnabled()) {
+    const snapshot = await pgQuotesMany(tickers);
+    for (const [ticker, q] of snapshot) {
+      if (!q?.price) continue;
+      live = true;
+      quotes[ticker] = {
+        price: q.price,
+        changeDay: q.changeDay,
+        changeDayPct: q.changeDayPct,
+      };
+    }
+  }
+
+  for (const ticker of tickers) {
+    if (quotes[ticker]) continue;
+    const mock = getMockSecurity(ticker);
+    if (mock) {
+      quotes[ticker] = {
+        price: mock.price,
+        changeDay: mock.changeDay,
+        changeDayPct: mock.changeDayPct,
+      };
+    }
+  }
+
+  return { source: live ? "live" : "sample", quotes };
+}
+
+/** Batch quotes, but only if the rate limiter can serve them promptly. An empty
+ *  map means "no prices this time", never "no results". */
+async function quotesOrNothing(tickers: string[]) {
+  if (tickers.length === 0 || estimatedWaitMs() > 1_200) {
+    return new Map<string, Awaited<ReturnType<typeof pgQuote>>>();
+  }
+  return pgQuotesMany(tickers);
+}
+
 export async function searchSecurities(
   query: string,
   type?: SecurityType,
@@ -65,7 +115,11 @@ export async function searchSecurities(
     if (live) {
       const filtered = type ? live.filter((r) => r.type === type) : live;
       const top = filtered.slice(0, 20);
-      const quotes = await pgQuotesMany(top.map((r) => r.ticker));
+      // Prices are a bonus, not the point: someone typing "VOO" wants to see VOO in
+      // the list, now. On a 5-call/minute budget the snapshot call can sit in the
+      // queue for a minute or more, and waiting on it made the search box look
+      // broken. Callers that need a price fetch it for the ONE ticker chosen.
+      const quotes = await quotesOrNothing(top.map((r) => r.ticker));
       const results: SearchResult[] = top.map((r) => {
         const q = quotes.get(r.ticker.toUpperCase());
         return {
@@ -99,6 +153,22 @@ function mergeLive(base: Security, quote: Awaited<ReturnType<typeof pgQuote>>, h
   };
 }
 
+/**
+ * A decade of daily closes, from Yahoo where possible.
+ *
+ * Yahoo is asked first for every security, not just as a fallback. The market-data
+ * plan's aggregate bars stop two years back, and that ceiling used to reach every
+ * screen that reads `Security.history` — the 52-week range, the projection card's
+ * volatility, and the chart itself before its own fetch resolves. Yahoo needs no key,
+ * isn't on the shared five-a-minute budget, and returns the security's whole life.
+ */
+async function longHistory(ticker: string): Promise<PricePoint[] | null> {
+  const yahoo = await yahooDailyHistory(ticker, 10);
+  if (yahoo && yahoo.length > 1) return yahoo;
+  if (!isLiveEnabled()) return null;
+  return pgDailyHistory(ticker, 3);
+}
+
 export async function resolveSecurity(
   ticker: string,
 ): Promise<{ source: DataSource; security: Security } | null> {
@@ -107,7 +177,7 @@ export async function resolveSecurity(
   if (isLiveEnabled()) {
     if (mock) {
       // Curated sample tickers keep their AI narrative but get live numbers layered on.
-      const [quote, history] = await Promise.all([pgQuote(ticker), pgDailyHistory(ticker, 3)]);
+      const [quote, history] = await Promise.all([pgQuote(ticker), longHistory(ticker)]);
       if (quote || history) {
         // Fall back to history-derived price/change when the real-time snapshot is gated.
         const effQuote = quote ?? quoteFromHistory(history);
@@ -115,12 +185,105 @@ export async function resolveSecurity(
       }
       return { source: "sample", security: mock };
     }
-    // Any other US ticker — build it entirely from live data.
-    const live = await pgBuildSecurity(ticker);
+    // Any other US ticker — built from live data, with Yahoo supplying the history.
+    const history = await longHistory(ticker);
+    const live = await pgBuildSecurity(ticker, history);
     if (live) return { source: "live", security: live };
   }
 
+  // No market-data key: Yahoo alone still covers any real US ticker, so an unknown
+  // symbol resolves to real history rather than to nothing.
+  if (!isLiveEnabled() && !mock) {
+    const history = await longHistory(ticker);
+    const derived = quoteFromHistory(history);
+    if (history && derived) {
+      const yearSlice = history.slice(-252).map((p) => p.value);
+      return {
+        source: "live",
+        security: {
+          ticker: ticker.toUpperCase(),
+          name: ticker.toUpperCase(),
+          type: "stock",
+          price: derived.price,
+          changeDay: derived.changeDay,
+          changeDayPct: derived.changeDayPct,
+          description: "",
+          thesis: "",
+          catalystsUp: [],
+          catalystsDown: [],
+          historicalAnnualReturnPct: 0,
+          benchmark: "S&P 500",
+          week52Low: yearSlice.length ? Math.min(...yearSlice) : undefined,
+          week52High: yearSlice.length ? Math.max(...yearSlice) : undefined,
+          history,
+        },
+      };
+    }
+  }
+
   if (mock) return { source: "sample", security: mock };
+  return null;
+}
+
+export interface TickerPrice {
+  ticker: string;
+  name?: string;
+  price: number;
+  changeDay: number;
+  changeDayPct: number;
+  source: DataSource;
+}
+
+/**
+ * What one share costs right now, as cheaply as it can be answered.
+ *
+ * Yahoo is asked FIRST, not as a fallback. It needs no key and isn't on the
+ * market-data plan's five-a-minute budget, so it answers in a few hundred
+ * milliseconds while that budget is busy screening the whole market. The plan is
+ * consulted only when Yahoo has nothing and a token happens to be free — a price
+ * is worth one call, never worth making the user wait a minute in a queue.
+ */
+export async function priceFor(ticker: string): Promise<TickerPrice | null> {
+  const symbol = ticker.trim().toUpperCase();
+  if (!symbol) return null;
+
+  const yahoo = await yahooQuote(symbol);
+  if (yahoo) {
+    return {
+      ticker: symbol,
+      name: yahoo.name,
+      price: yahoo.price,
+      changeDay: yahoo.changeDay,
+      changeDayPct: yahoo.changeDayPct,
+      source: "live",
+    };
+  }
+
+  if (isLiveEnabled() && estimatedWaitMs() < 1_200) {
+    const q = await pgQuote(symbol);
+    if (q?.price) {
+      return {
+        ticker: symbol,
+        name: getMockSecurity(symbol)?.name,
+        price: q.price,
+        changeDay: q.changeDay,
+        changeDayPct: q.changeDayPct,
+        source: "live",
+      };
+    }
+  }
+
+  const mock = getMockSecurity(symbol);
+  if (mock) {
+    return {
+      ticker: mock.ticker,
+      name: mock.name,
+      price: mock.price,
+      changeDay: mock.changeDay,
+      changeDayPct: mock.changeDayPct,
+      source: "sample",
+    };
+  }
   return null;
 }
 

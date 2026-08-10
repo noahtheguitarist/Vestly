@@ -4,19 +4,19 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { User } from "lucide-react";
 import { NAV_ITEMS } from "./nav-config";
-import { USER_PROFILE } from "@/lib/mock-data";
+import { VestlyMark, VestlyWordmark } from "@/components/brand/Logo";
+import { useProfile } from "@/lib/profile-store";
 
 export function Sidebar() {
   const pathname = usePathname();
+  const { profile } = useProfile();
 
   return (
     <aside className="hidden md:flex md:w-60 md:flex-col md:border-r md:border-border md:bg-surface md:h-screen md:sticky md:top-0">
-      <div className="flex items-center gap-2 px-5 py-5">
-        <div className="h-8 w-8 rounded-lg bg-brand flex items-center justify-center text-white font-bold text-sm">
-          V
-        </div>
-        <span className="font-semibold text-text-primary text-lg tracking-tight">Vestly</span>
-      </div>
+      <Link href="/dashboard" className="flex items-center gap-2.5 px-5 py-5">
+        <VestlyMark size={32} />
+        <VestlyWordmark className="text-lg" />
+      </Link>
 
       <nav className="flex-1 px-3 space-y-0.5">
         {NAV_ITEMS.map((item) => {
@@ -51,7 +51,7 @@ export function Sidebar() {
           <div className="h-6 w-6 rounded-full bg-border-strong flex items-center justify-center shrink-0">
             <User size={14} />
           </div>
-          <span className="truncate">{USER_PROFILE.name}</span>
+          <span className="truncate">{profile.name || "Your profile"}</span>
         </Link>
       </div>
     </aside>
