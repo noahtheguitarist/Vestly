@@ -1,6 +1,7 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { NextResponse } from "next/server";
 import { buildSystemPrompt } from "@/lib/system-prompt";
+import { isOutOfCredit } from "@/lib/anthropic-errors";
 
 export const runtime = "nodejs";
 // Ceiling for this function. Internal waits are bounded well below it, so a slow
@@ -103,17 +104,23 @@ export async function POST(request: Request) {
         { status: 429 },
       );
     }
-    if (error instanceof Anthropic.BadRequestError) {
-      // A 400 means WE built an invalid request, so the upstream validation message
-      // is the one thing that actually identifies the bug. It describes request
-      // shape, never credentials or user content, so it is safe to pass through —
-      // and without it this is an unfixable "rejected that request".
+    // An exhausted credit balance arrives as a 400 invalid_request_error, NOT the
+    // 403 permission_error you would expect, so it lands in the same bucket as a
+    // genuinely malformed request. Worth naming explicitly: it is the one failure
+    // here that no amount of retrying or code-fixing will clear.
+    if (isOutOfCredit(error)) {
       return NextResponse.json(
         {
-          error: "The assistant rejected that request.",
-          reason: "bad_request",
-          detail: error.message?.slice(0, 400),
+          error:
+            "The assistant is out of API credit. Add credits to the Anthropic account to re-enable it.",
+          reason: "billing",
         },
+        { status: 503 },
+      );
+    }
+    if (error instanceof Anthropic.BadRequestError) {
+      return NextResponse.json(
+        { error: "The assistant rejected that request.", reason: "bad_request" },
         { status: 400 },
       );
     }

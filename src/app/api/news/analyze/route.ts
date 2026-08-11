@@ -1,4 +1,5 @@
 import Anthropic from "@anthropic-ai/sdk";
+import { apiErrorInfo, isOutOfCredit } from "@/lib/anthropic-errors";
 import { NextResponse } from "next/server";
 
 export const runtime = "nodejs";
@@ -76,9 +77,13 @@ Explain this for a nervous, non-expert investor who may hold ${body.ticker}. Res
     // Falling back is correct, but doing it silently meant a permanently broken
     // API account was indistinguishable from "the model had nothing to add" —
     // this endpoint returned a cheerful 200 either way. Log enough to tell them apart.
-    const status = error instanceof Anthropic.APIError ? error.status : undefined;
-    const type = error instanceof Anthropic.APIError ? error.type : undefined;
-    console.error(`news/analyze fell back: status=${status} type=${type}`, error);
+    const { status, type } = apiErrorInfo(error);
+    console.error(
+      isOutOfCredit(error)
+        ? "news/analyze fell back: Anthropic account is OUT OF CREDIT — AI analysis is off until credits are added"
+        : `news/analyze fell back: status=${status} type=${type}`,
+      error,
+    );
   }
   return NextResponse.json({ source: "basic", analysis: fallback(body) });
 }
