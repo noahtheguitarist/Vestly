@@ -57,6 +57,10 @@ export default function OnboardingPage() {
   const [plan, setPlan] = useState<PlanResponse | null>(null);
   const [recsLoading, setRecsLoading] = useState(false);
   const [slowScreen, setSlowScreen] = useState(false);
+  // Bumping this re-runs the screen without any answer having changed. A short
+  // market feed is transient — the background rebuild is usually a minute or two
+  // behind — so the fix is genuinely to ask again.
+  const [retry, setRetry] = useState(0);
 
   // Screening the whole US market is rate-limited and slow from cold, so start it
   // the moment onboarding opens rather than when the answer is first needed.
@@ -117,7 +121,7 @@ export default function OnboardingPage() {
       cancelled = true;
       clearTimeout(slowTimer);
     };
-  }, [step, blocked, profileKey]);
+  }, [step, blocked, profileKey, retry]);
 
   const finish = useCallback(() => {
     try {
@@ -379,6 +383,7 @@ export default function OnboardingPage() {
               slow={slowScreen}
               longTerm={split.longTerm}
               horizonYears={intake.timeHorizonYears}
+              onRetry={() => setRetry((n) => n + 1)}
             />
           )}
 
@@ -570,12 +575,14 @@ function PlanCard({
   slow,
   longTerm,
   horizonYears,
+  onRetry,
 }: {
   plan: PlanResponse | null;
   loading: boolean;
   slow: boolean;
   longTerm: number;
   horizonYears: number;
+  onRetry: () => void;
 }) {
   return (
     <div className="rounded-2xl border border-border-strong bg-surface-raised p-4">
@@ -607,9 +614,26 @@ function PlanCard({
           )}
         </div>
       ) : !plan?.picks?.length ? (
-        <p className="py-3 text-xs text-text-muted">
-          No recommendation yet — add a monthly amount above and we&apos;ll build one.
-        </p>
+        // Two very different situations shared one message, and the wrong half of it
+        // ran whenever the market feed came back short: a screen that found nothing
+        // told the user to enter the monthly amount they had already entered, right
+        // above a line claiming 12,415 securities had been screened for them.
+        <div className="py-3">
+          <p className="text-xs leading-relaxed text-text-muted">
+            {longTerm <= 0
+              ? "No recommendation yet — add a monthly amount above and we'll build one."
+              : "We couldn't put a portfolio together from live market data just now — the market feed came back short. Nothing you entered is lost."}
+          </p>
+          {longTerm > 0 && (
+            <button
+              type="button"
+              onClick={onRetry}
+              className="mt-2 rounded-full border border-border-strong px-3 py-1.5 text-xs font-semibold text-text-secondary transition-colors hover:text-text-primary"
+            >
+              Try again
+            </button>
+          )}
+        </div>
       ) : (
         <div className="space-y-3">
           {plan.picks.map((p) => (

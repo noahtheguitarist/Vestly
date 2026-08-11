@@ -19,7 +19,7 @@
 // Each grouped day is cached individually, so those background attempts accumulate
 // across requests until a full live build succeeds.
 import "server-only";
-import { cached, peek } from "./cache";
+import { cached, drop, peek, put } from "./cache";
 import { fetchUpstream } from "./fetch-upstream";
 import { noteRateLimited, scheduled, type Priority } from "./rate-limit";
 import snapshot from "@/data/market-snapshot.json";
@@ -130,31 +130,77 @@ interface RefResponse {
   next_url?: string;
 }
 
+/** A paginate that ran out of budget, and where the next attempt resumes. */
+interface RefProgress {
+  map: Record<string, TickerMeta>;
+  nextUrl: string;
+}
+
+// v2: the v1 key holds truncated references written by the bug described below.
+// They are indistinguishable from good ones on inspection, so they are abandoned
+// rather than validated.
+const REF_KEY = "ticker-reference-v2";
+const REF_PROGRESS_KEY = "ticker-reference-progress-v1";
+const REF_FIRST_PAGE = "/v3/reference/tickers?market=stocks&active=true&limit=1000";
+/** Pages per attempt, not a ceiling on the reference — progress resumes. */
+const REF_PAGES_PER_ATTEMPT = 16;
+
 /**
  * Paginates the full ticker reference (~13 requests) and caches it for a week.
  * The first cold call is slow because of the rate limiter, so callers should treat
  * a null result as "names not ready yet" and fall back to the bundled snapshot.
  */
 async function tickerReference(): Promise<Record<string, TickerMeta> | null> {
-  const res = await cached<Record<string, TickerMeta>>("ticker-reference-v1", 7 * DAY_MS, async () => {
-    const out: Record<string, TickerMeta> = {};
-    let url: string | null = `/v3/reference/tickers?market=stocks&active=true&limit=1000`;
-    let pages = 0;
-    while (url && pages < 16) {
-      const data: RefResponse | null = await pg<RefResponse>(url);
-      if (!data?.results?.length) break;
-      for (const r of data.results) {
-        const type = (r.type ?? "").toUpperCase();
-        if (SKIP_TYPES.has(type)) continue;
-        const name = r.name ?? r.ticker;
-        out[r.ticker] = { name, type: classify(r.type, name), raw: type };
-      }
-      pages += 1;
-      url = data.next_url ? data.next_url.replace(BASE, "") : null;
-    }
-    return Object.keys(out).length > 500 ? out : null;
-  });
+  const res = await cached<Record<string, TickerMeta>>(REF_KEY, 7 * DAY_MS, paginateReference);
   return res?.value ?? null;
+}
+
+/**
+ * One pass at the reference, resuming wherever the last pass stopped.
+ *
+ * Returns the map ONLY when pagination ran all the way to the end. This matters far
+ * more than it looks: Polygon returns tickers alphabetically, and `buildUniverseFrom`
+ * drops every ticker the reference doesn't name. A pass that stopped after five of
+ * thirteen pages was still cached for a week as though it were complete, so the
+ * screened universe silently ended at "GNR" — 2,375 rows instead of 6,100, with no
+ * VOO, SPY, IVV or VTI in it. The `coreUS` sleeve matches names like "S&P 500" and
+ * "total stock market", so it had nothing to pick from and the long-term plan came
+ * back empty while still reporting that it had screened 12,415 securities.
+ *
+ * So a short pass now saves its progress and reports failure. Callers fall back to
+ * the bundled snapshot, which is complete, and the next background attempt picks up
+ * from the page that failed rather than starting over.
+ */
+async function paginateReference(): Promise<Record<string, TickerMeta> | null> {
+  const saved = await peek<RefProgress>(REF_PROGRESS_KEY);
+  // Old progress is abandoned rather than resumed: the earlier pages would be a
+  // different day's reference, and resuming would stitch two half-markets together.
+  const resume = saved && saved.ageMs < DAY_MS ? saved.value : null;
+
+  const out: Record<string, TickerMeta> = resume ? { ...resume.map } : {};
+  let url: string | null = resume?.nextUrl ?? REF_FIRST_PAGE;
+
+  for (let page = 0; page < REF_PAGES_PER_ATTEMPT && url; page += 1) {
+    const data: RefResponse | null = await pg<RefResponse>(url);
+    // A rate limit, a timeout and a genuinely empty page are indistinguishable here,
+    // and `next_url` promised there was more — so treat all three as "cut short".
+    if (!data?.results?.length) break;
+    for (const r of data.results) {
+      const type = (r.type ?? "").toUpperCase();
+      if (SKIP_TYPES.has(type)) continue;
+      const name = r.name ?? r.ticker;
+      out[r.ticker] = { name, type: classify(r.type, name), raw: type };
+    }
+    url = data.next_url ? data.next_url.replace(BASE, "") : null;
+  }
+
+  if (url) {
+    await put<RefProgress>(REF_PROGRESS_KEY, { map: out, nextUrl: url });
+    return null;
+  }
+
+  await drop(REF_PROGRESS_KEY);
+  return Object.keys(out).length > 500 ? out : null;
 }
 
 /** Kick the reference build off without blocking a request on it. */
@@ -204,7 +250,13 @@ async function buildUniverse(): Promise<Universe | null> {
   ]);
   const quarterAgo = await groupedForDate(recentWeekdays(1, 91)[0]);
 
+  // Without names there is no universe worth building. Every long-term sleeve is
+  // defined by a name pattern ("s&p 500", "aggregate", "dividend"), so a nameless
+  // build matches nothing anywhere and yields an empty portfolio; the day-trading
+  // scan just shows bare tickers. The bundled snapshot has names, so falling back
+  // to it beats screening against a universe that cannot be screened.
   const ref = await tickerReference();
+  if (!ref) return null;
 
   return buildUniverseFrom({ latest, recent, monthAgo, quarterAgo, yearAgo, ref });
 }
@@ -223,12 +275,28 @@ function refreshInBackground(): void {
 }
 
 /**
+ * Whether a live build covers enough of the market to screen against.
+ *
+ * A live universe is preferred over the bundled snapshot on the assumption that it
+ * describes the same market, only fresher. When an upstream failure truncates it —
+ * see `paginateReference` — that assumption inverts: the fresher data is a fraction
+ * of the market, and preferring it means recommending from a fraction. The snapshot
+ * is the yardstick because it is a known-good full build of the same pipeline.
+ */
+function coversTheMarket(u: Universe | undefined): u is Universe {
+  if (!u?.rows?.length || u.namesPending) return false;
+  const complete = (snapshot as { universe?: Universe }).universe?.rows?.length ?? 0;
+  return u.rows.length >= complete * 0.6;
+}
+
+/**
  * The public entry point, and it never blocks on a cold build.
  *
  * Order of preference: a fresh cache, then whatever the cache holds even if stale,
- * then the bundled snapshot. Anything short of fresh also kicks off a background
- * refresh, so a warm instance converges on live data without any request waiting
- * for it. Returning `stale: true` is how the UI knows to say so.
+ * then the bundled snapshot. Anything short of fresh — or any live build that turns
+ * out not to cover the market — also kicks off a background refresh, so a warm
+ * instance converges on live data without any request waiting for it. Returning
+ * `stale: true` is how the UI knows to say so.
  */
 export async function marketUniverse(): Promise<Universe | null> {
   if (!isLiveEnabled()) {
@@ -237,13 +305,19 @@ export async function marketUniverse(): Promise<Universe | null> {
   }
 
   const hit = await peek<Universe>(UNIVERSE_KEY);
-  if (hit && hit.ageMs < UNIVERSE_TTL_MS && hit.value.rows?.length) {
-    return { ...hit.value, stale: false };
+  const live = hit && coversTheMarket(hit.value) ? hit : null;
+  if (live && live.ageMs < UNIVERSE_TTL_MS) {
+    return { ...live.value, stale: false };
   }
+
+  // A universe we've rejected has to go, not just be ignored: `cached` skips the
+  // loader entirely while an entry is inside its TTL, so leaving it there would
+  // stall the rebuild for the rest of the hour and serve the snapshot throughout.
+  if (hit && !live) await drop(UNIVERSE_KEY);
 
   refreshInBackground();
 
-  if (hit?.value.rows?.length) return { ...hit.value, stale: true };
+  if (live) return { ...live.value, stale: true };
   const snap = bundledUniverse();
   return snap ? { ...snap, stale: true } : null;
 }

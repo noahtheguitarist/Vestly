@@ -3,7 +3,7 @@
 // 12,000 tickers on every page load, and an in-memory cache alone is wiped by every
 // dev-server hot reload — so results also land on disk.
 import "server-only";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
 
@@ -84,6 +84,29 @@ export async function cached<T>(
   if (value != null) return { value, stale: false, ageMs: 0 };
   if (entry) return { value: entry.value, stale: true, ageMs: now - entry.savedAt };
   return null;
+}
+
+/**
+ * Write a value directly, outside the load-on-miss path.
+ *
+ * For loaders that make partial progress worth keeping: `cached` only stores a
+ * value when the loader succeeds outright, which is right for results but wrong
+ * for a paginate that got halfway before the rate limiter cut it off.
+ */
+export async function put<T>(key: string, value: T): Promise<void> {
+  const entry: Entry<T> = { savedAt: Date.now(), value };
+  memory.set(key, entry);
+  await writeDisk(key, entry);
+}
+
+/** Forget a key entirely, in memory and on disk. */
+export async function drop(key: string): Promise<void> {
+  memory.delete(key);
+  try {
+    await rm(path.join(DIR, safeName(key)));
+  } catch {
+    // Already gone is the outcome we wanted.
+  }
 }
 
 /** Read-only peek — used to serve instantly while a refresh runs in the background. */
