@@ -72,8 +72,13 @@ Explain this for a nervous, non-expert investor who may hold ${body.ticker}. Res
         return NextResponse.json({ source: "ai", analysis: parsed });
       }
     }
-  } catch {
-    // fall through to fallback
+  } catch (error) {
+    // Falling back is correct, but doing it silently meant a permanently broken
+    // API account was indistinguishable from "the model had nothing to add" —
+    // this endpoint returned a cheerful 200 either way. Log enough to tell them apart.
+    const status = error instanceof Anthropic.APIError ? error.status : undefined;
+    const type = error instanceof Anthropic.APIError ? error.type : undefined;
+    console.error(`news/analyze fell back: status=${status} type=${type}`, error);
   }
   return NextResponse.json({ source: "basic", analysis: fallback(body) });
 }

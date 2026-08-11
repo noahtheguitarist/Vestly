@@ -65,10 +65,35 @@ export async function POST(request: Request) {
 
     return NextResponse.json({ reply });
   } catch (error) {
-    console.error("Chat API error:", error);
+    // Log the status and API error type, not just the object. Every non-auth,
+    // non-rate-limit failure used to collapse into one "had trouble responding"
+    // 502, which is indistinguishable between an out-of-credit account, a bad
+    // model id, and an Anthropic outage — so a permanently broken assistant looked
+    // exactly like a transient blip and went unnoticed in production.
+    const status = error instanceof Anthropic.APIError ? error.status : undefined;
+    const type = error instanceof Anthropic.APIError ? error.type : undefined;
+    console.error(`Chat API error: status=${status} type=${type}`, error);
+
     if (error instanceof Anthropic.AuthenticationError) {
       return NextResponse.json(
-        { error: "The assistant's API key looks invalid. Check ANTHROPIC_API_KEY in .env.local." },
+        { error: "The assistant's API key was rejected. Check ANTHROPIC_API_KEY.", reason: "auth" },
+        { status: 503 },
+      );
+    }
+    if (error instanceof Anthropic.PermissionDeniedError) {
+      // Almost always billing: credit exhausted, or the key's org can't use this model.
+      return NextResponse.json(
+        {
+          error:
+            "The assistant is unavailable — the API account was refused (usually exhausted credits).",
+          reason: "permission",
+        },
+        { status: 503 },
+      );
+    }
+    if (error instanceof Anthropic.NotFoundError) {
+      return NextResponse.json(
+        { error: "The assistant is misconfigured — unknown model.", reason: "model" },
         { status: 503 },
       );
     }
@@ -78,9 +103,15 @@ export async function POST(request: Request) {
         { status: 429 },
       );
     }
+    if (error instanceof Anthropic.BadRequestError) {
+      return NextResponse.json(
+        { error: "The assistant rejected that request.", reason: "bad_request" },
+        { status: 400 },
+      );
+    }
     if (error instanceof Anthropic.APIError) {
       return NextResponse.json(
-        { error: "The assistant had trouble responding. Please try again." },
+        { error: "The assistant had trouble responding. Please try again.", reason: "upstream" },
         { status: 502 },
       );
     }

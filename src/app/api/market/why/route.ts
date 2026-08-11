@@ -123,8 +123,12 @@ Never state or imply that the price will go up or down. This is an educational p
         });
       }
     }
-  } catch {
-    // fall through
+  } catch (error) {
+    // As in news/analyze: the fallback is the right behaviour, but it must not be
+    // silent, or an unusable API key looks identical to a normal screen-only answer.
+    const status = error instanceof Anthropic.APIError ? error.status : undefined;
+    const type = error instanceof Anthropic.APIError ? error.type : undefined;
+    console.error(`market/why fell back: status=${status} type=${type}`, error);
   }
 
   return NextResponse.json({ source: "screen", analysis: fallback(body) });
