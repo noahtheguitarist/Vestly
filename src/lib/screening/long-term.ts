@@ -558,6 +558,35 @@ function trimToPositions(targets: Target[], max: number): Target[] {
   return round100(kept);
 }
 
+/**
+ * Hands the weight of a sleeve nothing could fill to the sleeves that survived.
+ *
+ * A target that finds no eligible holding used to be skipped outright, and its share
+ * of the money went nowhere: the plan told the user their whole monthly amount was
+ * invested while presenting picks that added up to 46%. Which sleeve comes up empty
+ * is not the user's doing — it depends on what the market data happens to contain —
+ * so the money has to land somewhere regardless.
+ *
+ * Weight goes to the largest survivor of the same asset class, for the reason
+ * `trimToPositions` gives: folding an unfillable bond sleeve into equities would
+ * quietly hand someone a more aggressive portfolio than their risk score asked for.
+ * Only when no sleeve of that class survives does it cross the divide.
+ */
+function absorbUnfillable(filled: Target[], unfillable: Target[]): Target[] {
+  if (filled.length === 0 || unfillable.length === 0) return round100(filled);
+
+  const out = filled.map((t) => ({ ...t }));
+  for (const lost of unfillable) {
+    const sameClass = out.filter(
+      (t) => BOND_SLEEVES.includes(t.sleeve) === BOND_SLEEVES.includes(lost.sleeve),
+    );
+    const pool = sameClass.length > 0 ? sameClass : out;
+    const host = pool.reduce((best, t) => (t.pct > best.pct ? t : best), pool[0]);
+    host.pct += lost.pct;
+  }
+  return round100(out);
+}
+
 /** Rounds to whole percents that still sum to exactly 100. */
 function round100(targets: Target[]): Target[] {
   const total = targets.reduce((s, t) => s + t.pct, 0);
@@ -586,8 +615,7 @@ function rebalanceForExisting(
 
   const combined = coverage.total + newMoney;
   const notes: string[] = [];
-  const adjusted: Target[] = [];
-  let freed = 0;
+  const short: Array<{ target: Target; gap: number }> = [];
 
   for (const t of targets) {
     // What this sleeve should be worth across everything they own.
@@ -596,25 +624,15 @@ function rebalanceForExisting(
     const gap = wantDollars - haveDollars;
 
     if (gap <= 0) {
-      freed += t.pct;
       notes.push(
         `You already hold enough in ${SLEEVES[t.sleeve].label} — this month's money goes elsewhere.`,
       );
       continue;
     }
-    // Only the shortfall needs filling, capped at the money actually available.
-    const needPct = Math.round((Math.min(gap, newMoney) / newMoney) * 100);
-    if (needPct < t.pct) {
-      freed += t.pct - needPct;
-      notes.push(
-        `${SLEEVES[t.sleeve].label} is partly covered by what you already own, so it takes a smaller share.`,
-      );
-    }
-    adjusted.push({ sleeve: t.sleeve, pct: Math.max(needPct, 0), slots: t.slots });
+    short.push({ target: t, gap });
   }
 
-  const survivors = adjusted.filter((t) => t.pct > 0);
-  if (survivors.length === 0) {
+  if (short.length === 0) {
     // Everything is already covered — keep the original plan rather than returning
     // an empty portfolio, and say why it looks unchanged.
     return {
@@ -625,17 +643,34 @@ function rebalanceForExisting(
     };
   }
 
-  // Hand the freed weight to whichever surviving sleeve is furthest from target.
-  if (freed > 0) {
-    const neediest = survivors.reduce((best, t) => {
-      const bestGap = (combined * best.pct) / 100 - (coverage.bySleeve[best.sleeve] ?? 0);
-      const gap = (combined * t.pct) / 100 - (coverage.bySleeve[t.sleeve] ?? 0);
-      return gap > bestGap ? t : best;
-    }, survivors[0]);
-    neediest.pct += freed;
+  // This month's money is split across the sleeves that are short, in proportion to
+  // HOW short each one is.
+  //
+  // Sizing each sleeve independently against the month's money was wrong whenever
+  // the existing portfolio was large: every sleeve's shortfall then exceeds a single
+  // month's contribution, so every sleeve asked for 100% of it and the plan came out
+  // as an even split. A $152,000 holding turned a 54/30/16 plan into 34/33/33 —
+  // silently replacing the stock/bond ratio the risk score had chosen with no ratio
+  // at all. Relative need is the thing that survives that comparison: with nothing
+  // covered the gaps are proportional to the targets and the plan is unchanged, and
+  // with one sleeve partly covered only that sleeve gives up ground.
+  const totalGap = short.reduce((sum, s) => sum + s.gap, 0);
+  const adjusted = short.map(({ target, gap }) => ({
+    sleeve: target.sleeve,
+    pct: (gap / totalGap) * 100,
+    slots: target.slots,
+  }));
+
+  for (const { target, gap } of short) {
+    // A percentage point of slack, so rounding alone doesn't trip the note.
+    if ((gap / totalGap) * 100 < target.pct - 1) {
+      notes.push(
+        `${SLEEVES[target.sleeve].label} is partly covered by what you already own, so it takes a smaller share.`,
+      );
+    }
   }
 
-  return { targets: round100(survivors), notes };
+  return { targets: round100(adjusted), notes };
 }
 
 // ---------------------------------------------------------------------------
@@ -931,10 +966,15 @@ export function buildLongTermPlan(
   const picks: LongTermPick[] = [];
   let considered = 0;
 
+  // Selection runs to completion before any money is assigned. A sleeve that turns
+  // out to be unfillable has to hand its share to the sleeves that survived, and
+  // that is only knowable once every sleeve has been tried.
+  const filled: Array<{ target: Target; chosen: Ranked[] }> = [];
+  const unfillable: Target[] = [];
+
   for (const target of targets) {
     const spec = SLEEVES[target.sleeve];
     const candidates = rows.filter((r) => !used.has(r.ticker) && eligible(r, spec));
-    if (candidates.length === 0) continue;
     considered += candidates.length;
 
     const ranked = varyTop(
@@ -955,17 +995,33 @@ export function buildLongTermPlan(
         if (sector !== "Unknown") usedSectors.add(sector);
       }
       chosen.push(candidate);
+      // Claimed as soon as it is picked rather than when the money is assigned, so
+      // a later sleeve can't select the same ticker a second time.
+      used.add(candidate.row.ticker);
     }
-    if (chosen.length === 0) continue;
+
+    if (chosen.length === 0) unfillable.push(target);
+    else filled.push({ target, chosen });
+  }
+
+  const weights = new Map<SleeveId, number>(
+    absorbUnfillable(
+      filled.map((f) => f.target),
+      unfillable,
+    ).map((t) => [t.sleeve, t.pct]),
+  );
+
+  for (const { target, chosen } of filled) {
+    const spec = SLEEVES[target.sleeve];
+    const sleevePct = weights.get(target.sleeve) ?? target.pct;
 
     chosen.forEach((candidate, i) => {
       const row = candidate.row;
-      used.add(row.ticker);
       // Split the sleeve's weight so the parts sum to exactly the sleeve total —
       // the first pick absorbs the remainder rather than each part rounding up.
-      const share = Math.floor(target.pct / chosen.length);
+      const share = Math.floor(sleevePct / chosen.length);
       const pct =
-        chosen.length > 1 ? (i === 0 ? target.pct - share * (chosen.length - 1) : share) : target.pct;
+        chosen.length > 1 ? (i === 0 ? sleevePct - share * (chosen.length - 1) : share) : sleevePct;
       const dollarAmount = (profile.amount * pct) / 100;
       const sector =
         spec.type === "stock" ? resolveSector(row.ticker, row.name, sectors) : undefined;
