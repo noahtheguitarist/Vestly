@@ -107,6 +107,23 @@ export const SKIP_TYPES = new Set(["WARRANT", "RIGHT", "UNIT", "SP", "BOND"]);
 const BOND_NAME =
   /\b(bond|treasur|muni|municipal|aggregate|tips|fixed income|govt|government|corporate debt|t-bill|ultrashort|duration|maturity|income etf)\b/i;
 
+/**
+ * Whether a ticker is an ordinary share class a beginner could sensibly buy.
+ *
+ * The dot rule alone missed the format the exchanges actually use for the classes
+ * this is meant to exclude: Polygon writes Morgan Stanley's Series E preferred as
+ * `MSpE`, warrants as `ABCw`, rights as `ABCr` — a lowercase suffix letter, no
+ * punctuation, well under five characters. Forty-two of them were sitting in the
+ * screened universe, which put depositary-share preferreds into the search results
+ * of an app for first-time investors, priced by nothing (Yahoo can't quote that
+ * form either) and one tap from being added as a holding.
+ *
+ * Common stock and ETFs are plain A-Z, so requiring that is the whole rule.
+ */
+export function tradableTicker(ticker: string): boolean {
+  return /^[A-Z]{1,5}$/.test(ticker);
+}
+
 export function classify(rawType: string | undefined, name: string): SecurityType {
   const t = (rawType ?? "").toUpperCase();
   if (FUND_TYPES.has(t)) return BOND_NAME.test(name) ? "bond" : "fund";
@@ -145,7 +162,7 @@ export function buildUniverseFrom(inputs: BuildInputs): Universe {
   const rows: MarketRow[] = [];
   for (const [ticker, bar] of Object.entries(latest.bars)) {
     // Skip preferreds, warrants, rights and other non-investable share classes.
-    if (ticker.includes(".") || ticker.length > 5) continue;
+    if (!tradableTicker(ticker)) continue;
     const meta = ref?.[ticker];
     if (ref && !meta) continue;
 

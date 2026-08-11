@@ -41,11 +41,24 @@ export default function SecurityDetailPage({
   const [timeframe, setTimeframe] = useState<Timeframe>("1M");
   const [showBenchmark, setShowBenchmark] = useState(false);
   const { isWatched, toggle } = useWatchlist();
-  const { data: portfolio, buy, sell, sharesOwned } = usePortfolio();
+  const { data: portfolio, buy, sell, sharesOwned, deposit } = usePortfolio();
   const [tradeOpen, setTradeOpen] = useState(false);
   const [security, setSecurity] = useState<Security | null | undefined>(mock ?? undefined);
   const [source, setSource] = useState<"live" | "sample">("sample");
   const [throttled, setThrottled] = useState(false);
+  /** Bumped by the retry button to re-run the resolve effect. */
+  const [attemptKey, setAttemptKey] = useState(0);
+  /**
+   * Which lookup gave up, rather than a bare boolean.
+   *
+   * Recording the attempt it belongs to means changing ticker or hitting retry
+   * clears the failure by making this stop matching — nothing has to write state
+   * back from inside the effect, and there is no window where a fresh lookup
+   * renders under the previous one's error.
+   */
+  const attemptId = `${upper}:${attemptKey}`;
+  const [stalledFor, setStalledFor] = useState<string | null>(null);
+  const stalled = stalledFor === attemptId;
   const [news, setNews] = useState<NewsItem[]>([]);
   const [liveHistory, setLiveHistory] = useState<PricePoint[] | null>(null);
   const [historyFrom, setHistoryFrom] = useState<string | null>(null);
@@ -94,6 +107,18 @@ export default function SecurityDetailPage({
       if (!cancelled) setThrottled(true);
     }, 5000);
 
+    // Every way out of this fetch has to reach something the user can act on. An
+    // exhausted retry budget, a 500, or a dropped connection each used to leave
+    // `security` at `undefined` for good, which renders as a spinner — a page that
+    // had permanently failed looked exactly like one still loading. Say so instead,
+    // and offer the retry.
+    function giveUp() {
+      if (cancelled) return;
+      clearTimeout(slowTimer);
+      // Sample data is a real answer; keep showing it rather than an error.
+      if (!mock) setStalledFor(attemptId);
+    }
+
     function load(attempt: number) {
       fetch(`/api/market/security?ticker=${encodeURIComponent(upper)}`)
         .then(async (r) => {
@@ -112,11 +137,13 @@ export default function SecurityDetailPage({
             timer = setTimeout(() => load(attempt + 1), 15_000);
             return;
           }
-          if (r.status === 404 && !mock) setSecurity(null);
+          if (r.status === 404 && !mock) {
+            setSecurity(null);
+            return;
+          }
+          giveUp();
         })
-        .catch(() => {
-          /* keep mock or loading state */
-        });
+        .catch(giveUp);
     }
 
     load(0);
@@ -126,7 +153,7 @@ export default function SecurityDetailPage({
       clearTimeout(slowTimer);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [upper]);
+  }, [upper, attemptKey]);
 
   useEffect(() => {
     let cancelled = false;
@@ -142,7 +169,13 @@ export default function SecurityDetailPage({
   }, [upper]);
 
   if (security === null) notFound();
-  if (security === undefined) return <DetailSkeleton ticker={upper} throttled={throttled} />;
+  if (security === undefined) {
+    return stalled ? (
+      <DetailUnavailable ticker={upper} onRetry={() => setAttemptKey((n) => n + 1)} />
+    ) : (
+      <DetailSkeleton ticker={upper} throttled={throttled} />
+    );
+  }
 
   // Real history for the selected range, with the embedded series as the fallback.
   // The security payload only carries what Polygon's free tier returns (about two
@@ -445,6 +478,7 @@ export default function SecurityDetailPage({
             })
           }
           onSell={(shares) => sell(security.ticker, security.price, shares)}
+          onDeposit={deposit}
           onClose={() => setTradeOpen(false)}
         />
       )}
@@ -479,6 +513,41 @@ function DetailSkeleton({ ticker, throttled }: { ticker: string; throttled?: boo
       )}
       <Card>
         <div className="h-[260px] animate-pulse rounded-lg bg-surface" />
+      </Card>
+    </div>
+  );
+}
+
+/** The end of the line for a lookup that never landed — never a dead spinner. */
+function DetailUnavailable({ ticker, onRetry }: { ticker: string; onRetry: () => void }) {
+  return (
+    <div className="mx-auto max-w-4xl space-y-5">
+      <Link href="/markets" className="inline-flex items-center gap-1 text-xs text-text-muted hover:text-text-primary">
+        <ArrowLeft size={14} /> Markets
+      </Link>
+      <Card>
+        <h1 className="text-lg font-semibold text-text-primary">
+          Couldn&apos;t load {ticker} right now
+        </h1>
+        <p className="mt-2 max-w-lg text-sm leading-relaxed text-text-secondary">
+          The market data feed didn&apos;t answer. That&apos;s about the feed, not about {ticker} —
+          the free plan allows only a few requests a minute, and a busy stretch can use them all up.
+        </p>
+        <div className="mt-4 flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={onRetry}
+            className="rounded-full bg-brand px-5 py-2.5 text-sm font-semibold text-white hover:bg-brand-dark"
+          >
+            Try again
+          </button>
+          <Link
+            href="/markets"
+            className="rounded-full border border-border-strong px-5 py-2.5 text-sm font-medium text-text-secondary hover:bg-surface"
+          >
+            Back to Markets
+          </Link>
+        </div>
       </Card>
     </div>
   );

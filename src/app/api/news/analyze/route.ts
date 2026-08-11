@@ -7,7 +7,7 @@ export const runtime = "nodejs";
 // upstream degrades to cached data instead of the platform killing the request.
 export const maxDuration = 30;
 
-const MODEL = "claude-opus-4-8";
+const MODEL = "claude-opus-5";
 
 export interface NewsAnalysis {
   whatHappened: string;

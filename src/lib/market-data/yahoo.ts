@@ -37,6 +37,22 @@ const DAY_MS = 86_400_000;
 const HEADERS = { "User-Agent": "Mozilla/5.0" };
 
 /**
+ * The same security, spelled the way Yahoo spells it.
+ *
+ * Share classes are the whole reason this exists. Polygon — and therefore every
+ * ticker this app hands around — writes Berkshire's B shares as `BRK.B`; Yahoo
+ * writes them `BRK-B` and answers a flat 404 for the dotted form. That 404 was
+ * indistinguishable from "no such ticker", so the holdings picker showed no price,
+ * the share-count entry it gates was left disabled, and the security page fell
+ * through to the market-data plan's rate-limited queue and span forever. It hits
+ * every multi-class name — BRK.B, BF.B, LEN.B, HEI.A — which is a lot of the
+ * companies a beginner has actually heard of.
+ */
+export function yahooSymbol(ticker: string): string {
+  return ticker.trim().toUpperCase().replace(/\./g, "-");
+}
+
+/**
  * Yahoo hands out a session cookie that unblocks the API when the plain path is
  * throttled. Cached for an hour rather than for the life of the process: a single
  * failed attempt at boot used to disable the cookie path permanently, which is
@@ -152,7 +168,7 @@ function parseChart(data: ChartResponse): YahooHistory | null {
  * 429 is the difference between "since 1984" and a chart that starts two years ago.
  */
 async function fetchChart(ticker: string, query: string): Promise<YahooHistory | null> {
-  const path = `${encodeURIComponent(ticker)}?${query}`;
+  const path = `${encodeURIComponent(yahooSymbol(ticker))}?${query}`;
 
   for (const host of HOSTS) {
     for (const withCookie of [false, true]) {
@@ -311,7 +327,7 @@ export async function yahooQuote(ticker: string): Promise<YahooQuote | null> {
 
 /** The `meta` block alone, tried across both hosts and the cookie path. */
 async function fetchChartMeta(ticker: string): Promise<ChartMeta | null> {
-  const path = `${encodeURIComponent(ticker)}?range=1d&interval=1d`;
+  const path = `${encodeURIComponent(yahooSymbol(ticker))}?range=1d&interval=1d`;
   for (const host of HOSTS) {
     for (const withCookie of [false, true]) {
       const cookie = withCookie ? await yahooCookie() : null;

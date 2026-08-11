@@ -14,6 +14,7 @@ import { cookies } from "next/headers";
 import * as file from "./file-store";
 import * as remote from "./supabase-store";
 import { supabaseConfigured } from "./supabase";
+import { mailerConfigured } from "@/lib/email/send";
 import type { PublicUser, ResetParams, RosterRow, VerifyOutcome, VerifyParams } from "./shared";
 
 export { emailProblem, passwordProblem } from "./shared";
@@ -171,22 +172,52 @@ export async function resendVerification(
 // ---------------------------------------------------------------------------
 
 /**
- * Starts a "forgot password" flow. Supabase mails the link itself; the file store
- * mints a token and leaves the sending to the caller.
+ * Starts a "forgot password" flow, and says who is putting the mail in the post.
  *
- * Neither branch ever reveals whether the address exists — see the note in
+ * Three paths, in descending order of how reliably the message actually arrives:
+ *
+ *   1. Supabase + the secret key + Resend — mint the recovery token here and send
+ *      it ourselves. Preferred, because it is the only path whose delivery this
+ *      app can see succeed or fail.
+ *   2. Supabase alone — ask Supabase to mail its own link. Whether anything
+ *      arrives depends entirely on that project's SMTP settings, which is what
+ *      made resets silently do nothing here.
+ *   3. No Supabase — the file store mints a token and hands it back.
+ *
+ * `resetUrl` is fully formed rather than a bare token, because the two token kinds
+ * ride on different query parameters and only this module knows which one it just
+ * produced. No branch ever reveals whether the address exists — see the note in
  * `file-store.newResetToken`.
  */
 export async function requestPasswordReset(
   email: string,
-  redirectTo?: string,
+  /** Absolute URL of the reset screen, e.g. `https://example.com/reset`. */
+  resetBase: string,
 ): Promise<
   | { ok: true; sendOurselves: false }
-  | { ok: true; sendOurselves: true; token: string; name: string; email: string }
+  | { ok: true; sendOurselves: true; resetUrl: string; name: string; email: string }
   | { ok: false }
 > {
+  const q = (params: Record<string, string>) =>
+    `${resetBase}?${new URLSearchParams(params).toString()}`;
+
   if (supabaseConfigured()) {
-    const result = await remote.requestPasswordReset(email, redirectTo);
+    if (mailerConfigured()) {
+      const minted = await remote.recoveryToken(email, resetBase);
+      if (minted) {
+        return {
+          ok: true,
+          sendOurselves: true,
+          // The shape `completePasswordReset` redeems via verifyOtp.
+          resetUrl: q({ token_hash: minted.token, type: "recovery" }),
+          name: minted.name,
+          email: minted.email,
+        };
+      }
+      // No secret key, or no such account. Fall through: Supabase's own mailer is
+      // the weaker option, but it is also the one that can't tell us which it was.
+    }
+    const result = await remote.requestPasswordReset(email, resetBase);
     return result.ok ? { ok: true, sendOurselves: false } : { ok: false };
   }
 
@@ -195,7 +226,7 @@ export async function requestPasswordReset(
   return {
     ok: true,
     sendOurselves: true,
-    token: result.token,
+    resetUrl: q({ token: result.token }),
     name: result.name,
     email: result.email,
   };

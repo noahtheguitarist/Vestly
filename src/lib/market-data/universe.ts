@@ -29,6 +29,7 @@ import {
   easternYmd,
   recentWeekdays,
   SKIP_TYPES,
+  tradableTicker,
   type GroupedBar,
   type GroupedMap,
   type MarketRow,
@@ -168,10 +169,19 @@ export function warmReference(): void {
 const UNIVERSE_KEY = "universe-v2";
 const UNIVERSE_TTL_MS = 60 * 60_000;
 
-/** The build-time snapshot. Real Polygon data, just as fresh as the last deploy. */
+/**
+ * The build-time snapshot. Real Polygon data, just as fresh as the last deploy.
+ *
+ * Re-screened for tradable share classes on the way out, because the snapshot is
+ * bundled at build time and the one in the repo was generated before that filter
+ * caught the exchanges' lowercase-suffix form. Applying it here means the fix takes
+ * effect on deploy rather than waiting for someone to regenerate the file.
+ */
 function bundledUniverse(): Universe | null {
   const u = (snapshot as { universe?: Universe }).universe;
-  return u && u.rows?.length ? u : null;
+  if (!u?.rows?.length) return null;
+  const rows = u.rows.filter((r) => tradableTicker(r.ticker));
+  return rows.length ? { ...u, rows } : null;
 }
 
 async function buildUniverse(): Promise<Universe | null> {

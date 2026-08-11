@@ -368,6 +368,47 @@ export async function requestPasswordReset(
 }
 
 /**
+ * Mints a recovery token without sending anything, so this app can mail the link.
+ *
+ * Needed because `resetPasswordForEmail` hands delivery to Supabase's own mailer,
+ * and that mailer is whatever the project happens to have configured — here, a
+ * project whose SMTP was never set up, so every reset request succeeded and no mail
+ * ever arrived. The admin API returns the same `token_hash` the email template
+ * would have embedded, which `completePasswordReset` already knows how to redeem,
+ * so nothing downstream changes: only who puts the message in the post.
+ *
+ * Null when the secret key is missing (nothing to sign with) or the address has no
+ * account — the caller must not distinguish those two for the user.
+ */
+export async function recoveryToken(
+  email: string,
+  redirectTo?: string,
+): Promise<{ token: string; name: string; email: string } | null> {
+  const service = admin();
+  if (!service) return null;
+
+  const trimmed = email.trim().toLowerCase();
+  if (emailProblem(trimmed)) return null;
+
+  const { data, error } = await service.auth.admin.generateLink({
+    type: "recovery",
+    email: trimmed,
+    options: redirectTo ? { redirectTo } : undefined,
+  });
+  if (error || !data?.properties?.hashed_token) {
+    if (error) console.warn("[auth] couldn't mint a recovery link:", error.message);
+    return null;
+  }
+
+  const meta = (data.user?.user_metadata ?? {}) as Record<string, unknown>;
+  return {
+    token: data.properties.hashed_token,
+    name: typeof meta.name === "string" ? meta.name : "",
+    email: data.user?.email ?? trimmed,
+  };
+}
+
+/**
  * Completes a reset: turns whatever the link carried into a session, sets the new
  * password, then signs every device out.
  *

@@ -36,6 +36,32 @@ function fromAddress(): string {
   return process.env.EMAIL_FROM?.trim() || "Vestly <onboarding@resend.dev>";
 }
 
+/**
+ * How far this app can actually get a message, as a property of its own config.
+ *
+ *   "ready"      a key, and a sender on a domain someone verified. Mail goes out.
+ *   "testing"    a key, but still sending from Resend's shared `onboarding@
+ *                resend.dev`. That sender is deliberately crippled: Resend accepts
+ *                it ONLY for the address that owns the account, and rejects every
+ *                other recipient outright. A reset for anyone else is refused at
+ *                the provider — which looks, from inside the app, exactly like a
+ *                successful send followed by an email that never arrives.
+ *   "none"       no key. Rendered to the server log and dropped.
+ *
+ * Every branch is about environment variables, never about the address being
+ * looked up, so this can be reported to an unauthenticated caller without turning
+ * the reset form into an account-enumeration oracle.
+ */
+export function mailerStatus(): "ready" | "testing" | "none" {
+  if (!process.env.RESEND_API_KEY?.trim()) return "none";
+  return /@resend\.dev>?\s*$/i.test(fromAddress()) ? "testing" : "ready";
+}
+
+/** True when mail can be sent at all — see `mailerStatus` for how well. */
+export function mailerConfigured(): boolean {
+  return mailerStatus() !== "none";
+}
+
 export async function sendMail(mail: Mail): Promise<SendResult> {
   const key = process.env.RESEND_API_KEY?.trim();
 
@@ -179,7 +205,7 @@ export function verificationEmail(name: string, email: string, verifyUrl: string
   };
 }
 
-export function welcomeEmail(name: string, email: string): Mail {
+export function welcomeEmail(name: string, email: string, dashboardUrl: string): Mail {
   const first = name.split(" ")[0] || "there";
   return {
     to: email,
@@ -194,7 +220,7 @@ export function welcomeEmail(name: string, email: string): Mail {
        <p style="margin:0 0 18px;font-size:14px;line-height:1.6;color:#55524c">
          For security we'll ask you to sign in again if you haven't opened Vestly for a week.
        </p>
-       <a href="http://localhost:3000/dashboard"
+       <a href="${dashboardUrl}"
           style="display:inline-block;background:${GREEN};color:#fff;text-decoration:none;padding:11px 22px;border-radius:999px;font-size:14px;font-weight:600">
          Open my dashboard
        </a>

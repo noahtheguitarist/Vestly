@@ -140,9 +140,10 @@ function AddHoldingRow({
   const [results, setResults] = useState<SearchResult[]>([]);
   const [searching, setSearching] = useState(false);
   const [picked, setPicked] = useState<SearchResult | null>(null);
-  /** What the user asked for; `mode` below is what's usable right now. */
-  const [wanted, setWanted] = useState<Mode>("value");
+  const [mode, setMode] = useState<Mode>("value");
   const [amount, setAmount] = useState("");
+  /** A price the user typed, for the rare ticker no provider will quote. */
+  const [typedPrice, setTypedPrice] = useState("");
   const [pricing, setPricing] = useState(false);
   const seq = useRef(0);
 
@@ -183,7 +184,8 @@ function AddHoldingRow({
   const choose = useCallback(
     async (result: SearchResult) => {
       setPicked(result);
-      setWanted("shares");
+      setMode("shares");
+      setTypedPrice("");
       await fetchPrice(result.ticker);
     },
     [fetchPrice],
@@ -215,20 +217,20 @@ function AddHoldingRow({
   }, [query, picked, search]);
 
   const num = Number(amount) || 0;
-  const price = picked?.price ?? 0;
-  // Shares need a price to become dollars; without one, only a dollar value works.
-  const canUseShares = price > 0;
-
+  const livePrice = picked?.price ?? 0;
   /**
-   * Which entry is actually in use, as opposed to which one was picked.
+   * The price actually used, live or hand-entered.
    *
-   * A share count is offered the moment a ticker is chosen, before the price has
-   * landed, because it's the answer most people have to hand. If the price never
-   * arrives the selection falls back to the one that can still work — derived
-   * rather than written back to state, so there's no render cascade and no way for
-   * the two to disagree.
+   * Share counts need a price to become dollars, and this control used to disable
+   * "# of shares" whenever the lookup came back empty — which read as a broken
+   * button, since nothing about a greyed-out toggle says "the market feed didn't
+   * answer". The user is now asked for the one missing number instead, so the
+   * answer most people actually have to hand is never taken off the table.
    */
-  const mode: Mode = wanted === "shares" && !canUseShares && !pricing ? "value" : wanted;
+  const price = livePrice > 0 ? livePrice : Number(typedPrice) || 0;
+  /** True once a ticker is chosen but no price exists and none is still coming. */
+  const needsPrice = picked != null && livePrice <= 0 && !pricing;
+
   const value = mode === "value" ? num : num * price;
   const valid = picked != null && value > 0;
 
@@ -244,7 +246,7 @@ function AddHoldingRow({
       const converted = next === "value" ? num * price : num / price;
       setAmount(String(Math.round(converted * 10_000) / 10_000));
     }
-    setWanted(next);
+    setMode(next);
   }
 
   return (
@@ -327,10 +329,13 @@ function AddHoldingRow({
                 <p className="flex items-center gap-1 text-[11px] text-text-muted">
                   <Loader2 size={11} className="animate-spin" /> checking today&apos;s price…
                 </p>
-              ) : price > 0 ? (
+              ) : /* `livePrice`, not `price` — a figure the user typed themselves is
+                     not a quote, and calling it "per share today" would put words in
+                     the market's mouth. */
+              livePrice > 0 ? (
                 <p className="text-[11px] text-text-muted">
                   <span className="font-medium text-text-secondary">
-                    {formatCurrency(price, { maxFractionDigits: 2 })}
+                    {formatCurrency(livePrice, { maxFractionDigits: 2 })}
                   </span>{" "}
                   per share today
                 </p>
@@ -344,7 +349,7 @@ function AddHoldingRow({
                   >
                     Try again
                   </button>{" "}
-                  or enter the dollar value.
+                  — or just tell us the numbers below.
                 </p>
               )}
             </div>
@@ -353,6 +358,7 @@ function AddHoldingRow({
               onClick={() => {
                 setPicked(null);
                 setAmount("");
+                setTypedPrice("");
               }}
               className="rounded-lg p-1 text-text-muted hover:bg-surface"
               aria-label="Pick a different holding"
@@ -362,38 +368,54 @@ function AddHoldingRow({
           </div>
 
           <div className="flex flex-wrap items-end gap-2">
-            {/* Always both options. Hiding "# of shares" whenever a price hadn't
-                loaded removed the half of this control most people can answer off
-                the top of their head — and it disappeared exactly when the market
-                data was busiest. It's disabled rather than absent when a price is
-                genuinely unavailable, so the choice still reads as a choice. */}
+            {/* Both options, always live. This toggle used to disable "# of shares"
+                whenever a price hadn't loaded, which took away the half of the
+                control most people can answer off the top of their head — and did
+                it exactly when the market data was busiest, with nothing on screen
+                to explain why the button had stopped responding. A missing price is
+                now something we ask for, not something we lock the user out over. */}
             <div
               role="tablist"
               aria-label="Enter as"
               className="flex rounded-full border border-border-strong bg-surface p-0.5 text-[11px] font-semibold"
             >
-              {(["shares", "value"] as const).map((m) => {
-                const disabled = m === "shares" && !canUseShares;
-                return (
-                  <button
-                    key={m}
-                    type="button"
-                    role="tab"
-                    aria-selected={mode === m}
-                    disabled={disabled}
-                    title={
-                      disabled ? "Needs a live price to convert shares into dollars" : undefined
-                    }
-                    onClick={() => switchMode(m)}
-                    className={`rounded-full px-3 py-1.5 disabled:cursor-not-allowed disabled:opacity-40 ${
-                      mode === m ? "bg-brand text-white" : "text-text-secondary"
-                    }`}
-                  >
-                    {m === "shares" ? "# of shares" : "$ value"}
-                  </button>
-                );
-              })}
+              {(["shares", "value"] as const).map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  role="tab"
+                  aria-selected={mode === m}
+                  onClick={() => switchMode(m)}
+                  className={`rounded-full px-3 py-1.5 ${
+                    mode === m ? "bg-brand text-white" : "text-text-secondary"
+                  }`}
+                >
+                  {m === "shares" ? "# of shares" : "$ value"}
+                </button>
+              ))}
             </div>
+            {/* Only when the feed had nothing: a share count is unusable without a
+                price, and one number from the user beats refusing the entry. */}
+            {needsPrice && mode === "shares" && (
+              <label className="block">
+                <span className="mb-1 block text-[11px] text-text-secondary">Price per share</span>
+                <span className="relative block">
+                  <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-sm text-text-muted">
+                    $
+                  </span>
+                  <input
+                    type="number"
+                    min={0}
+                    step="any"
+                    inputMode="decimal"
+                    placeholder="0.00"
+                    className={`${inputClass} w-32 pl-7`}
+                    value={typedPrice}
+                    onChange={(e) => setTypedPrice(e.target.value)}
+                  />
+                </span>
+              </label>
+            )}
             <label className="block">
               <span className="mb-1 block text-[11px] text-text-secondary">
                 {mode === "shares" ? "Shares you own" : "What it's worth today"}
@@ -443,8 +465,9 @@ function AddHoldingRow({
               {mode === "shares" ? (
                 <>
                   Worth about{" "}
-                  <span className="font-medium text-text-secondary">{formatCurrency(value)}</span>{" "}
-                  at today&apos;s price of {formatCurrency(price, { maxFractionDigits: 2 })}.
+                  <span className="font-medium text-text-secondary">{formatCurrency(value)}</span> at{" "}
+                  {formatCurrency(price, { maxFractionDigits: 2 })} a share
+                  {livePrice > 0 ? " today" : ""}.
                 </>
               ) : (
                 <>
@@ -452,7 +475,8 @@ function AddHoldingRow({
                   <span className="font-medium text-text-secondary">
                     {(value / price).toLocaleString(undefined, { maximumFractionDigits: 4 })}
                   </span>{" "}
-                  shares at today&apos;s price of {formatCurrency(price, { maxFractionDigits: 2 })}.
+                  shares at {formatCurrency(price, { maxFractionDigits: 2 })} a share
+                  {livePrice > 0 ? " today" : ""}.
                 </>
               )}
             </p>

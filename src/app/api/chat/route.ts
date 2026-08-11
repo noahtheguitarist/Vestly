@@ -13,7 +13,7 @@ interface IncomingMessage {
   content: string;
 }
 
-const MODEL = "claude-opus-4-8";
+const MODEL = "claude-opus-5";
 
 export async function POST(request: Request) {
   if (!process.env.ANTHROPIC_API_KEY) {
