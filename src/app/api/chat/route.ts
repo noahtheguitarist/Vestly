@@ -104,8 +104,16 @@ export async function POST(request: Request) {
       );
     }
     if (error instanceof Anthropic.BadRequestError) {
+      // A 400 means WE built an invalid request, so the upstream validation message
+      // is the one thing that actually identifies the bug. It describes request
+      // shape, never credentials or user content, so it is safe to pass through —
+      // and without it this is an unfixable "rejected that request".
       return NextResponse.json(
-        { error: "The assistant rejected that request.", reason: "bad_request" },
+        {
+          error: "The assistant rejected that request.",
+          reason: "bad_request",
+          detail: error.message?.slice(0, 400),
+        },
         { status: 400 },
       );
     }
