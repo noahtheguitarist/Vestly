@@ -14,7 +14,7 @@
 //
 // Re-run it whenever you want fresher numbers — the app treats the snapshot as a
 // starting point and still refreshes live in the background when the budget allows.
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import {
   buildUniverseFrom,
@@ -107,11 +107,24 @@ interface RefResponse {
   next_url?: string;
 }
 
+/**
+ * The whole ticker reference, or null when the walk didn't reach the end.
+ *
+ * Completeness is the point, not a nicety. Polygon returns tickers alphabetically
+ * and `buildUniverseFrom` drops every ticker the reference doesn't name, so a walk
+ * that stops early doesn't produce a slightly smaller universe — it produces one
+ * that ends at whatever letter the last successful page reached. The runtime hit
+ * exactly that and screened only A-G for a week. Here it would be baked into the
+ * bundle, which is the fallback every cold instance answers from, so a short walk
+ * has to fail loudly rather than return what it happened to collect.
+ */
 async function tickerReference(): Promise<Record<string, TickerMeta> | null> {
   const out: Record<string, TickerMeta> = {};
   let url: string | null = "/v3/reference/tickers?market=stocks&active=true&limit=1000";
   let pages = 0;
-  while (url && pages < 16) {
+  // Generous: the walk ends when Polygon stops handing back a cursor, and this is
+  // only here so a pagination loop can't run forever.
+  while (url && pages < 30) {
     const data: RefResponse | null = await pg<RefResponse>(url, `reference page ${pages + 1}`);
     if (!data?.results?.length) break;
     for (const r of data.results) {
@@ -122,6 +135,14 @@ async function tickerReference(): Promise<Record<string, TickerMeta> | null> {
     }
     pages += 1;
     url = data.next_url ? data.next_url.replace(BASE, "") : null;
+  }
+
+  if (url) {
+    console.error(
+      `  reference walk stopped after ${pages} page(s) holding ${Object.keys(out).length} ` +
+        `tickers, with more to fetch — treating as failed rather than shipping a partial market`,
+    );
+    return null;
   }
   return Object.keys(out).length > 500 ? out : null;
 }
@@ -163,6 +184,31 @@ async function main(): Promise<void> {
   const ref = await tickerReference();
 
   const universe = buildUniverseFrom({ latest, recent, monthAgo, quarterAgo, yearAgo, ref });
+
+  // Refuse to replace a good snapshot with a worse one. This file is what every
+  // cold instance answers from and what the runtime falls back to when a live build
+  // can't be trusted, so it is the one copy of the market that must always be whole.
+  if (universe.namesPending) {
+    console.error(
+      "\nThe ticker reference failed, so every row would be named after its own ticker\n" +
+        "and no fund or bond sleeve would match anything. Refusing to write. Try again\n" +
+        "in a few minutes — the existing snapshot is untouched.",
+    );
+    process.exit(1);
+  }
+
+  const previous = await readFile(OUT, "utf8").then(
+    (raw) => (JSON.parse(raw) as { universe?: { rows?: unknown[] } }).universe?.rows?.length ?? 0,
+    () => 0,
+  );
+  if (previous > 0 && universe.rows.length < previous * 0.6) {
+    console.error(
+      `\nThis build kept ${universe.rows.length.toLocaleString()} rows against the existing ` +
+        `snapshot's ${previous.toLocaleString()}.\nThat is too far short to be a real market. ` +
+        "Refusing to write; the existing snapshot is untouched.",
+    );
+    process.exit(1);
+  }
 
   await mkdir(path.dirname(OUT), { recursive: true });
   await writeFile(
