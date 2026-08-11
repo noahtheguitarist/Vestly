@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 import { Card, CardHeader } from "@/components/ui/Card";
 import { formatCurrency } from "@/lib/format";
+import { fetchWithTimeout } from "@/lib/fetch-timeout";
 import { useAnnouncePage } from "@/lib/page-context";
 import { Sparkline } from "@/components/charts/Sparkline";
 import { TradingChart, toChartPoints } from "@/components/trade/TradingChart";
@@ -141,6 +142,8 @@ export default function TradePage() {
   const [idx, setIdx] = useState(0);
   const [running, setRunning] = useState(false);
   const [loading, setLoading] = useState(true);
+  /** Set when the screen could not be loaded, so the UI can stop spinning and say why. */
+  const [bootError, setBootError] = useState<string | null>(null);
   const [scanMeta, setScanMeta] = useState({ source: "sample", screened: 0 });
   const [decision, setDecision] = useState<Decision | null>(null);
   const [equitySeries, setEquitySeries] = useState<number[]>([]);
@@ -475,13 +478,22 @@ export default function TradePage() {
   const boot = useCallback(async (thenStart: boolean) => {
     setLoading(true);
     try {
+      // Both calls are hard-bounded. Without a timeout a starved instance can hold
+      // the connection open until the platform kills it, and this promise never
+      // settles — which left `loading` true and the screen spinning forever.
       const [scanRes, tickRes] = await Promise.all([
-        fetch("/api/market/scan").then((r) => r.json()),
-        fetch("/api/market/ticks?ticker=SPY").then((r) => r.json()).catch(() => null),
+        fetchWithTimeout("/api/market/scan", {}, 25_000).then((r) => r.json()),
+        fetchWithTimeout("/api/market/ticks?ticker=SPY", {}, 10_000)
+          .then((r) => r.json())
+          .catch(() => null),
       ]);
 
       const list: Candidate[] = scanRes.candidates ?? [];
-      if (list.length === 0) return;
+      if (list.length === 0) {
+        setBootError("The market screen came back empty. Try again in a moment.");
+        return;
+      }
+      setBootError(null);
 
       candidatesRef.current = list;
       setCandidates(list);
@@ -516,7 +528,9 @@ export default function TradePage() {
       );
       if (thenStart) startEngine();
     } catch {
-      /* leave stopped */
+      // Leave the engine stopped, but say so — a silent failure here used to be
+      // indistinguishable from "still loading".
+      setBootError("Couldn't reach the market screen. Check your connection and retry.");
     } finally {
       setLoading(false);
     }
@@ -661,6 +675,8 @@ export default function TradePage() {
         <NextSessionPlan
           candidates={candidates}
           loading={loading}
+          error={bootError}
+          onRetry={() => void boot(false)}
           market={market}
           book={book}
           automate={automate}
@@ -672,6 +688,7 @@ export default function TradePage() {
         candidates={candidates}
         active={activeTicker}
         loading={loading}
+        error={bootError}
         trading={running && market.open}
         marketOpen={market.open}
         onSelect={setWhyFor}
@@ -1203,6 +1220,8 @@ function DataModeNote({
 function NextSessionPlan({
   candidates,
   loading,
+  error,
+  onRetry,
   market,
   book,
   automate,
@@ -1210,6 +1229,8 @@ function NextSessionPlan({
 }: {
   candidates: Candidate[];
   loading: boolean;
+  error: string | null;
+  onRetry: () => void;
   market: ReturnType<typeof marketStatus>;
   book: ReturnType<typeof useDayTradingBook>["book"];
   automate: boolean;
@@ -1223,6 +1244,22 @@ function NextSessionPlan({
       <Card className="border-brand/30 bg-brand/5">
         <div className="flex items-center gap-2 py-2 text-sm text-text-muted">
           <Loader2 size={15} className="animate-spin" /> Running the screen for the next session…
+        </div>
+      </Card>
+    );
+  }
+  if (error && candidates.length === 0) {
+    return (
+      <Card className="border-border-strong">
+        <div className="flex flex-wrap items-center gap-3 py-2">
+          <TriangleAlert size={15} className="text-text-muted" />
+          <p className="text-sm text-text-muted">{error}</p>
+          <button
+            onClick={onRetry}
+            className="rounded-lg border border-border-strong px-3 py-1.5 text-sm text-text-primary transition-colors hover:bg-surface-raised"
+          >
+            Retry
+          </button>
         </div>
       </Card>
     );
@@ -1364,6 +1401,7 @@ function CandidateStrip({
   candidates,
   active,
   loading,
+  error,
   trading,
   marketOpen,
   onSelect,
@@ -1371,6 +1409,7 @@ function CandidateStrip({
   candidates: Candidate[];
   active: string;
   loading: boolean;
+  error: string | null;
   /** Whether the engine is actually working this ticker right now. */
   trading: boolean;
   marketOpen: boolean;
@@ -1387,6 +1426,8 @@ function CandidateStrip({
         <div className="flex items-center gap-2 text-sm text-text-muted">
           <Loader2 size={14} className="animate-spin" /> Screening the market…
         </div>
+      ) : error && candidates.length === 0 ? (
+        <p className="text-sm text-text-muted">{error}</p>
       ) : (
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
           {candidates.map((c) => (

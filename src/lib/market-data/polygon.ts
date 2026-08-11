@@ -3,6 +3,7 @@
 import "server-only";
 import type { NewsItem, PricePoint, Security, SecurityType, Timeframe } from "@/lib/types";
 import { noteRateLimited, scheduled } from "./rate-limit";
+import { fetchUpstream } from "./fetch-upstream";
 
 const BASE = "https://api.polygon.io";
 
@@ -38,11 +39,12 @@ async function pgRaw<T>(path: string, params: Record<string, string | number>): 
   const url = new URL(BASE + path);
   for (const [k, v] of Object.entries(params)) url.searchParams.set(k, String(v));
   try {
-    const res = await fetch(url.toString(), {
+    const res = await fetchUpstream(url.toString(), {
       headers: { Authorization: `Bearer ${key}` },
       // Short server cache to soften rate limits without going stale.
       next: { revalidate: 60 },
     });
+    if (!res) return null;
     if (res.status === 429) {
       lastRateLimitAt = Date.now();
       // Back the shared queue off rather than letting the next caller hit the same wall.
@@ -72,6 +74,30 @@ function cacheKey(path: string, params: Record<string, string | number>): string
   return path + "?" + entries.map(([k, v]) => `${k}=${v}`).join("&");
 }
 
+/**
+ * How long a request-facing call will wait for a rate-limit slot before giving up.
+ *
+ * This used to be unbounded, which is what made the deployed app hang. With a
+ * 4-per-minute budget and several widgets loading at once, a call could sit in the
+ * queue for minutes; on one long-lived dev server that just felt slow, but on
+ * serverless the platform killed the function first and the browser got no response
+ * at all — an spinner that never resolved. Better to answer "no data yet" in a few
+ * seconds and let the UI say so.
+ */
+const REQUEST_DEADLINE_MS = 8_000;
+
+/**
+ * Races a deadline, but deliberately does NOT cancel the underlying work: `p` keeps
+ * running and still writes to `responseCache` when it lands, so the token we already
+ * spent isn't wasted and the next request gets the value instantly.
+ */
+function withDeadline<T>(p: Promise<T | null>, ms: number): Promise<T | null> {
+  return Promise.race([
+    p,
+    new Promise<null>((resolve) => setTimeout(() => resolve(null), ms)),
+  ]);
+}
+
 /** Everything in this module backs a screen the user is currently waiting on, so it
  *  takes priority over the background whole-market screen. */
 function pg<T>(
@@ -87,7 +113,7 @@ function pg<T>(
   // Collapse concurrent identical requests: three widgets asking for the same
   // series on one page should cost one token, not three.
   const pending = inFlight.get(key);
-  if (pending) return pending as Promise<T | null>;
+  if (pending) return withDeadline(pending as Promise<T | null>, REQUEST_DEADLINE_MS);
 
   const p = scheduled(() => pgRaw<T>(path, params), { priority: "interactive" })
     .then((value) => {
@@ -100,7 +126,7 @@ function pg<T>(
     });
 
   inFlight.set(key, p);
-  return p;
+  return withDeadline(p, REQUEST_DEADLINE_MS);
 }
 
 function mapType(polygonType?: string): SecurityType {
@@ -193,33 +219,15 @@ export async function pgPrevClose(ticker: string): Promise<number | null> {
   return data?.results?.[0]?.c ?? null;
 }
 
-/** Batch quotes for many tickers in a single request (used to enrich search results). */
-export async function pgQuotesMany(tickers: string[]): Promise<Map<string, Quote>> {
-  const out = new Map<string, Quote>();
-  if (tickers.length === 0) return out;
-  const data = await pg<{
-    tickers?: Array<{
-      ticker?: string;
-      lastTrade?: { p?: number };
-      day?: { c?: number; v?: number };
-      prevDay?: { c?: number; v?: number };
-      todaysChange?: number;
-      todaysChangePerc?: number;
-    }>;
-  }>("/v2/snapshot/locale/us/markets/stocks/tickers", { tickers: tickers.join(",") });
-  data?.tickers?.forEach((t) => {
-    if (!t.ticker) return;
-    const price = t.lastTrade?.p ?? t.day?.c ?? t.prevDay?.c ?? 0;
-    if (!price) return;
-    out.set(t.ticker.toUpperCase(), {
-      price,
-      changeDay: t.todaysChange ?? 0,
-      changeDayPct: t.todaysChangePerc ?? 0,
-      volume: t.day?.v ?? t.prevDay?.v,
-    });
-  });
-  return out;
-}
+// NOTE: there is deliberately no batch-quotes helper here any more.
+//
+// `/v2/snapshot/locale/us/markets/stocks/tickers` is a real-time-snapshot endpoint
+// that this Polygon plan is not entitled to — it answers 403 NOT_AUTHORIZED, and
+// `pgRaw` maps every non-ok status to null, so callers read that as "no such ticker"
+// and quietly substituted bundled sample prices. Portfolio holdings were being marked
+// to market against those. Batch prices now come from Yahoo (`quotesFor` in
+// provider.ts) or from the market universe, both of which this plan can actually
+// reach. Use `pgPrevClose` if you need a single close from Polygon.
 
 // ---------------------------------------------------------------------------
 // History (aggregate bars) — normalized to PricePoint[], with SPY benchmark

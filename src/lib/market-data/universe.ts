@@ -6,12 +6,38 @@
 // dated snapshots, join them against a cached ticker reference for names and asset
 // types, and hand the result to the screeners.
 //
-// Everything is disk-cached: historical days never change, so they're cached for a
-// month; the reference list for a week; the latest session for an hour.
+// COLD STARTS ARE THE HARD PART. Assembling that universe takes ~28 rate-limited
+// calls — about seven minutes on the free tier. That was survivable on one long-lived
+// dev server, which built it once and reused it forever. It is NOT survivable on
+// serverless, where every cold instance starts with an empty cache and an empty /tmp,
+// and gets killed long before the build finishes. Requests routed to a cold instance
+// simply never returned.
+//
+// So the build never happens inside a request any more. A snapshot is generated at
+// build time (scripts/build-market-snapshot.ts) and bundled; a cold instance answers
+// from it immediately, and a refresh runs in the background when the budget allows.
+// Each grouped day is cached individually, so those background attempts accumulate
+// across requests until a full live build succeeds.
 import "server-only";
-import type { SecurityType } from "@/lib/types";
 import { cached, peek } from "./cache";
-import { noteRateLimited, scheduled } from "./rate-limit";
+import { fetchUpstream } from "./fetch-upstream";
+import { noteRateLimited, scheduled, type Priority } from "./rate-limit";
+import snapshot from "@/data/market-snapshot.json";
+import {
+  buildUniverseFrom,
+  classify,
+  easternYmd,
+  recentWeekdays,
+  SKIP_TYPES,
+  type GroupedBar,
+  type GroupedMap,
+  type MarketRow,
+  type TickerMeta,
+  type Universe,
+} from "./universe-build";
+
+export { recentWeekdays };
+export type { GroupedBar, MarketRow, TickerMeta, Universe };
 
 const BASE = "https://api.polygon.io";
 
@@ -28,7 +54,8 @@ async function pgRaw<T>(url: string): Promise<T | null> {
   if (!key) return null;
   const sep = url.includes("?") ? "&" : "?";
   try {
-    const res = await fetch(`${url}${sep}apiKey=${key}`, { cache: "no-store" });
+    const res = await fetchUpstream(`${url}${sep}apiKey=${key}`, { cache: "no-store" });
+    if (!res) return null;
     if (res.status === 429) {
       noteRateLimited();
       return null;
@@ -40,61 +67,25 @@ async function pgRaw<T>(url: string): Promise<T | null> {
   }
 }
 
-/** Every Polygon call in this module is queued behind the shared rate limiter. */
-function pg<T>(path: string, timeoutMs?: number): Promise<T | null> {
-  return scheduled(() => pgRaw<T>(BASE + path), timeoutMs);
-}
-
-// ---------------------------------------------------------------------------
-// Trading calendar
-// ---------------------------------------------------------------------------
-
-function ymd(d: Date): string {
-  return d.toISOString().slice(0, 10);
-}
-
-/** Today on the market's own calendar. UTC rolls over mid-afternoon ET, so a UTC
- *  date would name tomorrow while the session is still open. */
-function easternYmd(d = new Date()): string {
-  return new Intl.DateTimeFormat("en-CA", {
-    timeZone: "America/New_York",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(d);
-}
-
-/** Weekday dates walking backwards from `from`, skipping weekends. Holidays simply
- *  return an empty grouped payload, which callers skip past. */
-export function recentWeekdays(count: number, offsetDays = 0): string[] {
-  const out: string[] = [];
-  const d = new Date();
-  d.setUTCDate(d.getUTCDate() - offsetDays);
-  // US markets settle after our UTC "today" flips, so start from yesterday.
-  d.setUTCDate(d.getUTCDate() - 1);
-  while (out.length < count) {
-    const day = d.getUTCDay();
-    if (day !== 0 && day !== 6) out.push(ymd(d));
-    d.setUTCDate(d.getUTCDate() - 1);
-  }
-  return out;
+/**
+ * Every Polygon call in this module is queued behind the shared rate limiter.
+ *
+ * Unbounded by default, which is correct ONLY because the callers that leave it
+ * unbounded (`groupedForDate`, `tickerReference`) are reached solely from the
+ * detached background rebuild. Anything an HTTP request awaits must pass a
+ * `timeoutMs` — without one the request hangs until the platform kills it and the
+ * browser gets nothing back.
+ */
+function pg<T>(
+  path: string,
+  options?: { timeoutMs?: number; priority?: Priority },
+): Promise<T | null> {
+  return scheduled(() => pgRaw<T>(BASE + path), options);
 }
 
 // ---------------------------------------------------------------------------
 // Grouped daily bars — the whole market in one request
 // ---------------------------------------------------------------------------
-
-export interface GroupedBar {
-  o: number;
-  h: number;
-  l: number;
-  c: number;
-  v: number;
-  n?: number;
-  vw?: number;
-}
-
-type GroupedMap = Record<string, GroupedBar>;
 
 interface GroupedResponse {
   status?: string;
@@ -133,32 +124,15 @@ async function latestSession(): Promise<{ date: string; bars: GroupedMap } | nul
 // Ticker reference — names and asset types for the whole market
 // ---------------------------------------------------------------------------
 
-export interface TickerMeta {
-  name: string;
-  type: SecurityType;
-  raw: string;
-}
-
 interface RefResponse {
   results?: Array<{ ticker: string; name?: string; type?: string }>;
   next_url?: string;
 }
 
-const FUND_TYPES = new Set(["ETF", "ETV", "ETN", "ETS", "FUND"]);
-const SKIP_TYPES = new Set(["WARRANT", "RIGHT", "UNIT", "SP", "BOND"]);
-
-const BOND_NAME = /\b(bond|treasur|muni|municipal|aggregate|tips|fixed income|govt|government|corporate debt|t-bill|ultrashort|duration|maturity|income etf)\b/i;
-
-function classify(rawType: string | undefined, name: string): SecurityType {
-  const t = (rawType ?? "").toUpperCase();
-  if (FUND_TYPES.has(t)) return BOND_NAME.test(name) ? "bond" : "fund";
-  return "stock";
-}
-
 /**
  * Paginates the full ticker reference (~13 requests) and caches it for a week.
  * The first cold call is slow because of the rate limiter, so callers should treat
- * a null result as "names not ready yet" and fall back to bare tickers.
+ * a null result as "names not ready yet" and fall back to the bundled snapshot.
  */
 async function tickerReference(): Promise<Record<string, TickerMeta> | null> {
   const res = await cached<Record<string, TickerMeta>>("ticker-reference-v1", 7 * DAY_MS, async () => {
@@ -191,57 +165,15 @@ export function warmReference(): void {
 // The screened universe
 // ---------------------------------------------------------------------------
 
-export interface MarketRow {
-  ticker: string;
-  name: string;
-  type: SecurityType;
-  price: number;
-  open: number;
-  high: number;
-  low: number;
-  volume: number;
-  /** Liquidity: shares x price. The single best filter for "can I actually trade this". */
-  dollarVolume: number;
-  /**
-   * Dollar volume averaged across the sampled sessions. This is the honest size
-   * proxy: a micro-cap that spikes on one day of news clears `dollarVolume` but not
-   * this, which is what keeps single-day pops out of long-term recommendations.
-   */
-  avgDollarVolume: number;
-  trades: number;
-  /** Intraday range as a % of price — how much room a day trade has to work with. */
-  dayRangePct: number;
-  /** Overnight gap vs the prior close, in %. */
-  gapPct: number;
-  /** Today's volume vs its own 5-day average. >1.5 means unusual interest. */
-  relVolume: number;
-  /** Average true range over the sampled sessions, as a % of price. */
-  atrPct: number;
-  ret1M?: number;
-  ret3M?: number;
-  ret12M?: number;
+const UNIVERSE_KEY = "universe-v2";
+const UNIVERSE_TTL_MS = 60 * 60_000;
+
+/** The build-time snapshot. Real Polygon data, just as fresh as the last deploy. */
+function bundledUniverse(): Universe | null {
+  const u = (snapshot as { universe?: Universe }).universe;
+  return u && u.rows?.length ? u : null;
 }
 
-export interface Universe {
-  rows: MarketRow[];
-  asOf: string;
-  /** How many US tickers were actually examined. */
-  screened: number;
-  source: "live" | "sample";
-  /** True when names/types came back as bare tickers because the reference is still building. */
-  namesPending: boolean;
-  stale: boolean;
-}
-
-function mean(xs: number[]): number {
-  return xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 0;
-}
-
-/**
- * Builds the screened universe: every liquid US-listed ticker with the statistics
- * both screeners need. Illiquid names are dropped early — a $40k/day ticker is not
- * something a retail account can enter and exit without moving the price.
- */
 async function buildUniverse(): Promise<Universe | null> {
   const latest = await latestSession();
   if (!latest) return null;
@@ -263,85 +195,47 @@ async function buildUniverse(): Promise<Universe | null> {
   const quarterAgo = await groupedForDate(recentWeekdays(1, 91)[0]);
 
   const ref = await tickerReference();
-  const prev = recent[0];
 
-  const rows: MarketRow[] = [];
-  for (const [ticker, bar] of Object.entries(latest.bars)) {
-    // Skip preferreds, warrants, rights and other non-investable share classes.
-    if (ticker.includes(".") || ticker.length > 5) continue;
-    const meta = ref?.[ticker];
-    if (ref && !meta) continue;
-
-    const price = bar.c;
-    const dollarVolume = price * bar.v;
-    if (price < 1 || dollarVolume < 1_000_000) continue;
-
-    const prevClose = prev?.[ticker]?.c;
-    const volHistory = recent.map((m) => m[ticker]?.v).filter((v): v is number => !!v);
-    const avgVol = mean(volHistory);
-
-    // Averaged over every sampled session including today, so one outlier day can't
-    // carry a thin name over a liquidity threshold.
-    const dollarHistory = recent
-      .map((m) => m[ticker])
-      .filter((b): b is GroupedBar => !!b)
-      .map((b) => b.c * b.v);
-    const avgDollarVolume = mean([...dollarHistory, dollarVolume]);
-
-    const trueRanges = recent
-      .map((m) => m[ticker])
-      .filter((b): b is GroupedBar => !!b)
-      .map((b) => (b.h - b.l) / (b.c || 1));
-
-    rows.push({
-      ticker,
-      name: meta?.name ?? ticker,
-      type: meta?.type ?? "stock",
-      price,
-      open: bar.o,
-      high: bar.h,
-      low: bar.l,
-      volume: bar.v,
-      dollarVolume,
-      avgDollarVolume,
-      trades: bar.n ?? 0,
-      dayRangePct: ((bar.h - bar.l) / price) * 100,
-      gapPct: prevClose ? ((bar.o - prevClose) / prevClose) * 100 : 0,
-      relVolume: avgVol > 0 ? bar.v / avgVol : 1,
-      atrPct: mean([...trueRanges, (bar.h - bar.l) / price]) * 100,
-      ret1M: pctChange(monthAgo?.[ticker]?.c, price),
-      ret3M: pctChange(quarterAgo?.[ticker]?.c, price),
-      ret12M: pctChange(yearAgo?.[ticker]?.c, price),
-    });
-  }
-
-  return {
-    rows,
-    asOf: latest.date,
-    screened: Object.keys(latest.bars).length,
-    source: "live",
-    namesPending: !ref,
-    stale: false,
-  };
+  return buildUniverseFrom({ latest, recent, monthAgo, quarterAgo, yearAgo, ref });
 }
 
-function pctChange(from: number | undefined, to: number): number | undefined {
-  if (!from || from <= 0) return undefined;
-  return ((to - from) / from) * 100;
+/** At most one live rebuild in flight per instance. */
+let refreshing = false;
+
+function refreshInBackground(): void {
+  if (refreshing) return;
+  refreshing = true;
+  void cached<Universe>(UNIVERSE_KEY, UNIVERSE_TTL_MS, buildUniverse)
+    .catch(() => null)
+    .finally(() => {
+      refreshing = false;
+    });
 }
 
 /**
- * The public entry point. Cached for an hour; on a cold cache during a rate-limit
- * cooldown it returns the previous build rather than nothing.
+ * The public entry point, and it never blocks on a cold build.
+ *
+ * Order of preference: a fresh cache, then whatever the cache holds even if stale,
+ * then the bundled snapshot. Anything short of fresh also kicks off a background
+ * refresh, so a warm instance converges on live data without any request waiting
+ * for it. Returning `stale: true` is how the UI knows to say so.
  */
 export async function marketUniverse(): Promise<Universe | null> {
-  if (!isLiveEnabled()) return null;
-  const res = await cached<Universe>("universe-v2", 60 * 60_000, buildUniverse);
-  if (!res) {
-    const stale = await peek<Universe>("universe-v2");
-    return stale ? { ...stale.value, stale: true } : null;
+  if (!isLiveEnabled()) {
+    const snap = bundledUniverse();
+    return snap ? { ...snap, stale: true } : null;
   }
-  return { ...res.value, stale: res.stale };
+
+  const hit = await peek<Universe>(UNIVERSE_KEY);
+  if (hit && hit.ageMs < UNIVERSE_TTL_MS && hit.value.rows?.length) {
+    return { ...hit.value, stale: false };
+  }
+
+  refreshInBackground();
+
+  if (hit?.value.rows?.length) return { ...hit.value, stale: true };
+  const snap = bundledUniverse();
+  return snap ? { ...snap, stale: true } : null;
 }
 
 // ---------------------------------------------------------------------------
@@ -372,10 +266,14 @@ export async function intradayBars(ticker: string, minutes = 5): Promise<Bar[] |
   // Short enough that an open session keeps moving rather than freezing for ten
   // minutes at a time.
   const res = await cached<Bar[]>(key, 2 * 60_000, async () => {
+    // A request is waiting on this, so it is interactive AND deadlined. Callers
+    // already have a fallback (bars synthesised from the ticker's real daily stats),
+    // and showing that beats holding the connection open until the function dies.
     const data = await pg<{
       results?: Array<{ t: number; o: number; h: number; l: number; c: number; v: number }>;
     }>(
       `/v2/aggs/ticker/${ticker.toUpperCase()}/range/${minutes}/minute/${from}/${to}?adjusted=true&sort=asc&limit=50000`,
+      { timeoutMs: 5_000, priority: "interactive" },
     );
     if (!data?.results?.length) return null;
     return data.results.map((r) => ({ t: r.t, o: r.o, h: r.h, l: r.l, c: r.c, v: r.v }));

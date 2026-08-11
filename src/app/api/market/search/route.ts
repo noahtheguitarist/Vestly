@@ -3,6 +3,9 @@ import { searchSecurities } from "@/lib/market-data/provider";
 import type { SecurityType } from "@/lib/types";
 
 export const runtime = "nodejs";
+// Ceiling for this function. Internal waits are bounded well below it, so a slow
+// upstream degrades to cached data instead of the platform killing the request.
+export const maxDuration = 30;
 
 const VALID_TYPES: SecurityType[] = ["stock", "fund", "bond"];
 

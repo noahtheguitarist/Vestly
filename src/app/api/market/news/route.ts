@@ -3,6 +3,9 @@ import { getNews } from "@/lib/market-data/provider";
 import { blendForTicker, marketNews, OUTLET_NAMES } from "@/lib/market-data/news-feeds";
 
 export const runtime = "nodejs";
+// Ceiling for this function. Internal waits are bounded well below it, so a slow
+// upstream degrades to cached data instead of the platform killing the request.
+export const maxDuration = 30;
 export const dynamic = "force-dynamic";
 
 export async function GET(request: Request) {

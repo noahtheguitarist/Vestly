@@ -16,6 +16,17 @@ import "server-only";
 const MAX_PER_WINDOW = Number(process.env.POLYGON_RATE_LIMIT ?? 4);
 const WINDOW_MS = 60_000;
 
+/**
+ * Tokens per window that only interactive work may spend.
+ *
+ * Priority alone was not enough. Ordering the queue decides who goes *next*, but it
+ * cannot un-spend a token: a background whole-market rebuild would burn all four
+ * tokens in the first second of a window, and the next person to type in the search
+ * box waited out the rest of the minute no matter how high their priority. Holding
+ * one token back means an interactive request nearly always has somewhere to go.
+ */
+const INTERACTIVE_RESERVE = 1;
+
 export type Priority = "interactive" | "bulk";
 
 interface Task {
@@ -37,16 +48,24 @@ function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
 }
 
-/** Ms until a token frees up, or 0 if one is available now. */
-function waitTime(): number {
+/** Ms until a token frees up for `priority`, or 0 if one is available now. */
+function waitTime(priority: Priority = "interactive"): number {
   const now = Date.now();
   if (now < cooldownUntil) return cooldownUntil - now;
   timestamps = timestamps.filter((t) => now - t < WINDOW_MS);
-  if (timestamps.length < MAX_PER_WINDOW) return 0;
-  return WINDOW_MS - (now - timestamps[0]) + 50;
+
+  // Bulk work stops short of the ceiling so interactive work always has headroom.
+  const ceiling =
+    priority === "bulk" ? Math.max(1, MAX_PER_WINDOW - INTERACTIVE_RESERVE) : MAX_PER_WINDOW;
+  if (timestamps.length < ceiling) return 0;
+
+  // Oldest token that has to expire before this priority gets a slot.
+  const idx = Math.max(0, timestamps.length - ceiling);
+  return WINDOW_MS - (now - timestamps[idx]) + 50;
 }
 
-function takeNext(): Task | undefined {
+/** The task that should run next, without removing it from the queue. */
+function peekNext(): { task: Task; index: number } | undefined {
   if (queue.length === 0) return undefined;
   let bestIdx = 0;
   for (let i = 1; i < queue.length; i++) {
@@ -60,24 +79,30 @@ function takeNext(): Task | undefined {
       bestIdx = i;
     }
   }
-  return queue.splice(bestIdx, 1)[0];
+  return { task: queue[bestIdx], index: bestIdx };
 }
+
+/** Long enough not to spin, short enough that an interactive task arriving mid-wait
+ *  isn't stuck behind a bulk task's much longer sleep. */
+const MAX_SLEEP_MS = 400;
 
 async function pump(): Promise<void> {
   if (pumping) return;
   pumping = true;
   try {
     while (queue.length > 0) {
-      const wait = waitTime();
+      const next = peekNext();
+      if (!next) break;
+      // The wait depends on who is at the head, so check it per-task rather than
+      // once up front — a bulk task at its ceiling must not stall an interactive one.
+      const wait = waitTime(next.task.priority);
       if (wait > 0) {
-        await sleep(wait);
+        await sleep(Math.min(wait, MAX_SLEEP_MS));
         continue;
       }
-      // Re-pick after waiting: a higher-priority task may have arrived meanwhile.
-      const task = takeNext();
-      if (!task) break;
+      queue.splice(next.index, 1);
       timestamps.push(Date.now());
-      task.run();
+      next.task.run();
     }
   } finally {
     pumping = false;
@@ -128,6 +153,6 @@ export function scheduled<T>(
 }
 
 /** How long a caller would have to wait for the next free slot, in ms. */
-export function estimatedWaitMs(): number {
-  return waitTime();
+export function estimatedWaitMs(priority: Priority = "interactive"): number {
+  return waitTime(priority);
 }

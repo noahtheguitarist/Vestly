@@ -10,6 +10,9 @@ import { getSecurity, historyForTimeframe } from "@/lib/mock-data";
 import type { Timeframe } from "@/lib/types";
 
 export const runtime = "nodejs";
+// Ceiling for this function. Internal waits are bounded well below it, so a slow
+// upstream degrades to cached data instead of the platform killing the request.
+export const maxDuration = 30;
 export const dynamic = "force-dynamic";
 
 const TIMEFRAMES: Timeframe[] = ["1D", "1W", "1M", "1Y", "5Y", "10Y", "ALL"];

@@ -15,6 +15,7 @@ import {
 import { Card, CardHeader } from "@/components/ui/Card";
 import { HelpTip } from "@/components/ui/HelpTip";
 import { formatCurrency, formatDate } from "@/lib/format";
+import { fetchWithTimeout } from "@/lib/fetch-timeout";
 import { useAnnouncePage } from "@/lib/page-context";
 import { useProfile } from "@/lib/profile-store";
 import { useIntake } from "@/lib/intake-store";
@@ -56,7 +57,9 @@ export default function PlanPage() {
   const runReview = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await fetch("/api/plan/review", {
+      // Bounded: an unbounded fetch against a starved instance never settles, which
+      // left this screen spinning "Screening the market against your plan…" forever.
+      const res = await fetchWithTimeout("/api/plan/review", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -90,7 +93,7 @@ export default function PlanPage() {
             value: h.value,
           })),
         }),
-      });
+      }, 25_000);
       setReview(await res.json());
     } catch {
       setReview(null);

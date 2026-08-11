@@ -14,6 +14,7 @@
 // live feed uses. Identical code path means a warmup candle and a live candle are
 // built by the same rules — quiet seconds are absent from both, not zero-filled.
 import "server-only";
+import { fetchUpstream } from "./fetch-upstream";
 import { cached } from "./cache";
 import { candlesFrom, type LiveBar, type Tick } from "./realtime";
 
@@ -61,7 +62,7 @@ async function fetchPage(
   if (pageToken) params.set("page_token", pageToken);
 
   try {
-    const res = await fetch(
+    const res = await fetchUpstream(
       `${DATA_BASE}/v2/stocks/${encodeURIComponent(symbol)}/trades?${params}`,
       {
         headers: {
@@ -71,7 +72,7 @@ async function fetchPage(
         cache: "no-store",
       },
     );
-    if (!res.ok) return null;
+    if (!res?.ok) return null;
     const data = (await res.json()) as {
       trades?: AlpacaTrade[] | null;
       next_page_token?: string | null;

@@ -16,6 +16,7 @@
 import "server-only";
 import type { PricePoint, Timeframe } from "@/lib/types";
 import { cached } from "./cache";
+import { fetchUpstream } from "./fetch-upstream";
 
 /** Both hosts serve the same API. When one throttles, the other usually doesn't. */
 const HOSTS = [
@@ -50,8 +51,8 @@ async function yahooCookie(): Promise<string | null> {
   cookieFetchedAt = Date.now();
   try {
     // Answers 404, and that is fine — the Set-Cookie header is the whole point.
-    const res = await fetch("https://fc.yahoo.com", { headers: HEADERS, cache: "no-store" });
-    const jar = res.headers.getSetCookie?.() ?? [];
+    const res = await fetchUpstream("https://fc.yahoo.com", { headers: HEADERS, cache: "no-store" });
+    const jar = res?.headers.getSetCookie?.() ?? [];
     sessionCookie = jar.length ? jar.map((c) => c.split(";")[0]).join("; ") : null;
   } catch {
     sessionCookie = null;
@@ -158,10 +159,11 @@ async function fetchChart(ticker: string, query: string): Promise<YahooHistory |
       const cookie = withCookie ? await yahooCookie() : null;
       if (withCookie && !cookie) continue;
       try {
-        const res = await fetch(`${host}/${path}`, {
+        const res = await fetchUpstream(`${host}/${path}`, {
           headers: cookie ? { ...HEADERS, Cookie: cookie } : HEADERS,
           cache: "no-store",
         });
+        if (!res) break;
         // A 429 is Yahoo's session check, not a real quota. Anything else that
         // isn't OK won't be fixed by a cookie, so move to the next host.
         if (res.status === 429) continue;
@@ -315,10 +317,11 @@ async function fetchChartMeta(ticker: string): Promise<ChartMeta | null> {
       const cookie = withCookie ? await yahooCookie() : null;
       if (withCookie && !cookie) continue;
       try {
-        const res = await fetch(`${host}/${path}`, {
+        const res = await fetchUpstream(`${host}/${path}`, {
           headers: cookie ? { ...HEADERS, Cookie: cookie } : HEADERS,
           cache: "no-store",
         });
+        if (!res) break;
         if (res.status === 429) continue;
         if (!res.ok) break;
         const data = (await res.json()) as ChartResponse;

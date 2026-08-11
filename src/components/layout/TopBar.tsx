@@ -6,6 +6,7 @@ import { Bell, Search, User, Loader2 } from "lucide-react";
 import { safeToInvest } from "@/lib/mock-data";
 import { useIntake } from "@/lib/intake-store";
 import { formatCurrency } from "@/lib/format";
+import { fetchWithTimeout } from "@/lib/fetch-timeout";
 import Link from "next/link";
 
 interface SearchHit {
@@ -41,7 +42,7 @@ export function TopBar() {
     let cancelled = false;
     setSearching(true);
     const t = setTimeout(() => {
-      fetch(`/api/market/search?q=${encodeURIComponent(q)}`)
+      fetchWithTimeout(`/api/market/search?q=${encodeURIComponent(q)}`, {}, 12_000)
         .then((r) => r.json())
         .then((d) => {
           if (!cancelled) setHits((d.results ?? []).slice(0, 7));

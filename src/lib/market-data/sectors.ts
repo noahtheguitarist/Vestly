@@ -14,6 +14,7 @@
 //      say what they are; roughly half of US listings do. Instant and free, so it's
 //      what fills in until (1) has warmed.
 import "server-only";
+import { fetchUpstream } from "./fetch-upstream";
 import { cached, peek } from "./cache";
 import { estimatedWaitMs, scheduled } from "./rate-limit";
 
@@ -186,14 +187,16 @@ async function fetchSector(ticker: string): Promise<Sector | null> {
   if (!key) return null;
   const data = await scheduled(
     async () => {
-      const res = await fetch(
+      const res = await fetchUpstream(
         `${BASE}/v3/reference/tickers/${encodeURIComponent(ticker.toUpperCase())}?apiKey=${key}`,
         { cache: "no-store" },
       );
-      if (!res.ok) return null;
+      if (!res?.ok) return null;
       return (await res.json()) as DetailsResponse;
     },
-    { priority: "bulk" },
+    // Deadlined: a sector label is a nice-to-have, and callers already handle null.
+    // Without this, a request awaiting it could sit in the bulk queue indefinitely.
+    { priority: "bulk", timeoutMs: 6_000 },
   );
   const sic = data?.results?.sic_description;
   if (!sic) return null;
