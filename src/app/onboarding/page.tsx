@@ -515,8 +515,9 @@ function RiskCard({
       </p>
 
       {/* The score is read off the user's finances rather than asked for, so it has to
-          show its working — otherwise a strong saver on a small income sees a 3 and
-          has no idea which answer produced it. */}
+          show its working — otherwise the number is just an assertion, and the user
+          can't tell which of their answers they'd have to change to move it. Wider
+          bars are the parts carrying the score. */}
       <div className="mt-3 rounded-xl border border-border-strong bg-surface p-3">
         <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-text-muted">
           How we got {suggested} / 10
@@ -524,25 +525,27 @@ function RiskCard({
         <ul className="space-y-1">
           {capacity.factors.map((f) => (
             <li key={f.id} className="flex items-center gap-2 text-[11px] text-text-secondary">
-              <span className="w-28 shrink-0">{f.label}</span>
+              <span className="w-32 shrink-0">
+                {f.label}
+                <span className="ml-1 text-text-muted">{Math.round(f.weight * 100)}%</span>
+              </span>
               <span className="h-1 flex-1 rounded-full bg-border-strong">
                 <span
                   className="block h-full rounded-full bg-brand"
                   style={{ width: `${Math.round(f.value * 100)}%` }}
                 />
               </span>
-              <span className="w-28 shrink-0 text-right text-text-muted">{f.detail}</span>
+              <span className="w-32 shrink-0 text-right text-text-muted">{f.detail}</span>
             </li>
           ))}
         </ul>
-        {capacity.capped && (
-          <p className="mt-2 text-[11px] leading-relaxed text-text-muted">
-            Those five put you at {capacity.uncapped}/10, but a monthly income of{" "}
-            {formatCurrency(capacity.income)} brings it down to {suggested}. Good habits on a small
-            income are still a small income — there isn&apos;t enough behind the money to rebuild
-            quickly from a bad year, so the plan stays cautious until the income grows.
-          </p>
-        )}
+        <p className="mt-2 text-[11px] leading-relaxed text-text-muted">
+          Every factor counts against the others — no single answer decides this.{" "}
+          <span className="text-text-secondary">{capacity.strongest.label.toLowerCase()}</span> is
+          doing the most to lift your score, and{" "}
+          <span className="text-text-secondary">{capacity.weakest.label.toLowerCase()}</span> the
+          most to hold it down.
+        </p>
       </div>
     </div>
   );

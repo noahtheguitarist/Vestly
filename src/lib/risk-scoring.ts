@@ -1,5 +1,6 @@
 import type { FinancialIntake } from "./types";
 import { emergencyFundTarget } from "./mock-data";
+import { formatCurrency } from "./format";
 
 /**
  * The risk score is derived from the user's finances, not from asking them.
@@ -10,8 +11,6 @@ import { emergencyFundTarget } from "./mock-data";
  * "High" was handed an 8/10 and an aggressive portfolio, and the number never moved
  * no matter what their actual position was. Comfort with volatility is not the same
  * thing as the ability to absorb it, and only one of those is knowable from data.
- *
- * Two stages, because they answer different questions.
  */
 
 interface Factor {
@@ -29,14 +28,10 @@ export interface RiskCapacity {
   /** What the rest of the app uses. */
   score: number;
   factors: Factor[];
-  /** What the factors alone would give, before income scales them. */
-  uncapped: number;
-  /** 0.2-1. How much of that score the user's income can actually support. */
-  incomeFactor: number;
-  /** True when income pulled the score below what the factors alone would give. */
-  capped: boolean;
-  /** The income the scaling was read off, for explaining it. */
-  income: number;
+  /** The single factor doing most to hold the score down, for explaining it. */
+  weakest: Factor;
+  /** The single factor doing most to lift it. */
+  strongest: Factor;
 }
 
 function clamp01(v: number): number {
@@ -44,95 +39,123 @@ function clamp01(v: number): number {
 }
 
 /**
- * How much of the factor score a given monthly income can actually support, 0.2-1.
+ * Seven factors, every one of them able to be offset by the others.
  *
- * Ratios describe how well someone is playing the hand they have; they say nothing
- * about how big the hand is. A person earning $1,000 a month can run a 50% savings
- * rate and a year of expenses in cash — genuinely excellent habits — and still have
- * little capacity to absorb a 25% drawdown, because there is no surplus behind it to
- * rebuild from and no way to earn the loss back quickly. Income is what turns a bad
- * year from a setback into a crisis, so it belongs above the other factors rather
- * than averaged in among them, where strong ratios would drown it out.
+ * Income went through a hard ceiling and then a multiplier before landing here, and
+ * both were wrong in the same way: they let one answer decide the outcome. Under the
+ * ceiling, $1,000 a month pinned the score to 3 whether the horizon was 2 years or
+ * 30, and the other bars in the breakdown were decoration. Under the multiplier it
+ * still set the whole reachable range, so a low earner with no debt, secure work and
+ * a real invested base could never climb out of "cautious" no matter how much the
+ * rest of their position argued for it.
  *
- * It scales the score rather than capping it. A hard ceiling was the first attempt
- * and it made the other five factors decorative: at $1,000 a month, a 30-year
- * horizon with a full cushion and a 2-year horizon with no savings both pinned to
- * exactly the ceiling, and the breakdown showed five bars that had changed nothing.
- * Scaling compresses the range instead — a small income means a cautious plan, but
- * horizon and cushion still move it within what that income can carry.
+ * A weighted sum has no such lever. Income is 18% of the answer — enough that a
+ * small one pulls the score down a couple of points, not so much that it overrides
+ * six other things we know to be true about this person. Everything scores against
+ * the point where more of it stops buying capacity, so the weights mean what they
+ * say rather than being distorted by an unbounded input.
  */
-function incomeFactorFor(monthlyIncome: number): number {
-  return clamp01(0.2 + 0.8 * clamp01((monthlyIncome - 500) / 7_500));
-}
-
 export function computeRiskCapacity(intake: FinancialIntake): RiskCapacity {
   const income = Math.max(0, intake.monthlyIncome);
   const expenses = Math.max(0, intake.fixedMonthlyExpenses);
   const target = emergencyFundTarget(intake);
   const surplus = income - expenses;
   const highestApr = intake.debts.reduce((m, d) => Math.max(m, d.apr), 0);
+  const invested = Math.max(0, intake.existingInvestmentsValue);
+  const holdings = intake.existingHoldings?.length ?? 0;
 
-  // Each factor is scored 0-1 against the point where more of it stops buying more
-  // capacity: 20 years of runway, twice the emergency-fund target, a 40% surplus.
   const horizon = clamp01((intake.timeHorizonYears - 1) / 19);
+  const incomeLevel = clamp01((income - 500) / 7_500);
+  // Savings and investments together, against two years of living costs. This is the
+  // "how big is the hand" measure that income alone was standing in for, and it is
+  // where an existing portfolio earns its keep: money already invested is capacity
+  // in a way that a monthly figure isn't.
+  const assets = expenses > 0 ? clamp01((intake.currentSavings + invested) / (expenses * 24)) : 0;
   const cushion =
     target > 0 ? clamp01(intake.currentSavings / target / 2) : intake.currentSavings > 0 ? 1 : 0;
   const margin = income > 0 ? clamp01(surplus / income / 0.4) : 0;
   const stability =
     intake.incomeStability === "stable" ? 1 : intake.incomeStability === "somewhat stable" ? 0.5 : 0;
   const debt = clamp01(1 - highestApr / 10);
+  // Someone who already holds a few positions has sat through market moves without
+  // selling, which is the behaviour the whole plan depends on.
+  const experience = clamp01(holdings / 3);
 
   const factors: Factor[] = [
     {
       id: "horizon",
       label: "Time horizon",
-      weight: 0.35,
+      weight: 0.19,
       value: horizon,
       detail: `${intake.timeHorizonYears} ${intake.timeHorizonYears === 1 ? "year" : "years"}`,
     },
     {
-      id: "cushion",
-      label: "Emergency cushion",
-      weight: 0.2,
-      value: cushion,
-      detail: target > 0 ? `${Math.round((intake.currentSavings / target) * 100)}% of target` : "no target set",
+      id: "income",
+      label: "Monthly income",
+      weight: 0.17,
+      value: incomeLevel,
+      detail: formatCurrency(income),
     },
     {
-      id: "margin",
-      label: "Monthly surplus",
-      weight: 0.2,
-      value: margin,
-      detail: income > 0 ? `${Math.round((surplus / income) * 100)}% of income` : "no income entered",
+      id: "assets",
+      label: "Savings & investments",
+      weight: 0.15,
+      value: assets,
+      detail:
+        expenses > 0
+          ? `${Math.round((intake.currentSavings + invested) / expenses)} months of costs`
+          : formatCurrency(intake.currentSavings + invested),
     },
     {
       id: "stability",
-      label: "Income stability",
-      weight: 0.15,
+      label: "Job security",
+      weight: 0.13,
       value: stability,
       detail: intake.incomeStability,
     },
     {
       id: "debt",
       label: "Debt cost",
-      weight: 0.1,
+      weight: 0.12,
       value: debt,
       detail: highestApr > 0 ? `${highestApr}% APR` : "no debt",
+    },
+    {
+      id: "cushion",
+      label: "Emergency cushion",
+      weight: 0.1,
+      value: cushion,
+      detail:
+        target > 0 ? `${Math.round((intake.currentSavings / target) * 100)}% of target` : "no target set",
+    },
+    {
+      id: "margin",
+      label: "Monthly surplus",
+      weight: 0.09,
+      value: margin,
+      detail: income > 0 ? `${Math.round((surplus / income) * 100)}% of income` : "no income entered",
+    },
+    {
+      id: "experience",
+      label: "Investing experience",
+      weight: 0.05,
+      value: experience,
+      detail: holdings === 0 ? "nothing held yet" : `${holdings} holding${holdings === 1 ? "" : "s"}`,
     },
   ];
 
   const weighted = factors.reduce((sum, f) => sum + f.weight * f.value, 0);
-  const uncapped = clampRisk(1 + 9 * weighted);
-  const incomeFactor = incomeFactorFor(income);
+
+  // Ranked by how much weight each factor is leaving on the table, so the copy can
+  // name the one thing most responsible for the number in either direction.
+  const byShortfall = [...factors].sort((a, b) => b.weight * (1 - b.value) - a.weight * (1 - a.value));
+  const byContribution = [...factors].sort((a, b) => b.weight * b.value - a.weight * a.value);
 
   return {
-    // Scaled about 1 rather than 0, so the floor of the scale stays "safest" and a
-    // small income compresses the distance above it.
-    score: clampRisk(1 + (uncapped - 1) * incomeFactor),
+    score: clampRisk(1 + 9 * weighted),
     factors,
-    uncapped,
-    incomeFactor,
-    capped: incomeFactor < 1 && clampRisk(1 + (uncapped - 1) * incomeFactor) < uncapped,
-    income,
+    weakest: byShortfall[0],
+    strongest: byContribution[0],
   };
 }
 

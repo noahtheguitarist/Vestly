@@ -1,11 +1,15 @@
 "use client";
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
+import Link from "next/link";
 import { AlertTriangle, Pencil, ShieldCheck } from "lucide-react";
 import { Card, CardHeader } from "@/components/ui/Card";
 import { CashFlowBar } from "@/components/finances/CashFlowBar";
 import { IntakeForm } from "@/components/finances/IntakeForm";
 import { useIntake } from "@/lib/intake-store";
+import { useProfile } from "@/lib/profile-store";
+import { computeRiskCapacity, riskFactor } from "@/lib/risk-scoring";
+import type { FinancialIntake } from "@/lib/types";
 import { usePortfolio, holdingsValue } from "@/lib/portfolio-store";
 import { useDayTradingBook } from "@/lib/trading/book";
 import { emergencyFundTarget, safeToInvest } from "@/lib/mock-data";
@@ -241,6 +245,63 @@ export default function FinancesPage() {
           </p>
         )}
       </Card>
+
+      <RiskDriftCard intake={intake} />
     </div>
+  );
+}
+
+/**
+ * The risk score is a function of the numbers on this page, so editing them can put
+ * the stored score out of date — pay off a card or double your income and the plan
+ * is still built for who you were at signup.
+ *
+ * It updates on your say-so rather than silently. The score is also a slider the
+ * user may have moved deliberately, and overwriting a considered choice the moment
+ * an unrelated figure changes would be its own kind of wrong.
+ */
+function RiskDriftCard({ intake }: { intake: FinancialIntake }) {
+  const { profile, update, loaded } = useProfile();
+  const capacity = useMemo(() => computeRiskCapacity(intake), [intake]);
+
+  if (!loaded || capacity.score === profile.riskScore) return null;
+
+  const higher = capacity.score > profile.riskScore;
+  return (
+    <Card>
+      <CardHeader
+        title="Your finances have moved"
+        subtitle={`These numbers now point to ${capacity.score}/10, not the ${profile.riskScore}/10 your plan is built on.`}
+      />
+      <p className="text-sm text-text-secondary">
+        {higher
+          ? `Mostly your ${capacity.strongest.label.toLowerCase()} — you can afford a bit more risk than when you signed up.`
+          : `Mostly your ${capacity.weakest.label.toLowerCase()} — a steadier mix fits your position better than the one you're on.`}
+      </p>
+      <div className="mt-3 flex flex-wrap gap-2">
+        <button
+          type="button"
+          onClick={() =>
+            update({
+              ...profile,
+              riskScore: capacity.score,
+              riskLabel: riskFactor(capacity.score).label,
+            })
+          }
+          className="rounded-full bg-brand px-4 py-2 text-xs font-semibold text-white"
+        >
+          Update to {capacity.score}/10
+        </button>
+        <Link
+          href="/plan"
+          className="rounded-full border border-border-strong px-4 py-2 text-xs font-semibold text-text-secondary hover:text-text-primary"
+        >
+          Review my plan first
+        </Link>
+      </div>
+      <p className="mt-2 text-xs text-text-muted">
+        Changing this rebuilds which holdings we recommend. Nothing moves until you say so.
+      </p>
+    </Card>
   );
 }
