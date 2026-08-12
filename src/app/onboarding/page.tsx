@@ -523,24 +523,57 @@ function RiskCard({
           How we got {suggested} / 10
         </p>
         <ul className="space-y-1">
-          {capacity.factors.map((f) => (
-            <li key={f.id} className="flex items-center gap-2 text-[11px] text-text-secondary">
-              <span className="w-32 shrink-0">
-                {f.label}
-                <span className="ml-1 text-text-muted">{Math.round(f.weight * 100)}%</span>
-              </span>
-              <span className="h-1 flex-1 rounded-full bg-border-strong">
-                <span
-                  className="block h-full rounded-full bg-brand"
-                  style={{ width: `${Math.round(f.value * 100)}%` }}
-                />
-              </span>
-              <span className="w-32 shrink-0 text-right text-text-muted">{f.detail}</span>
-            </li>
-          ))}
+          {capacity.factors
+            .filter((f) => f.kind === "capacity")
+            .map((f) => (
+              <li key={f.id} className="flex items-center gap-2 text-[11px] text-text-secondary">
+                <span className="w-32 shrink-0">
+                  {f.label}
+                  <span className="ml-1 text-text-muted">{Math.round(f.weight * 100)}%</span>
+                </span>
+                <span className="h-1 flex-1 rounded-full bg-border-strong">
+                  <span
+                    className="block h-full rounded-full bg-brand"
+                    style={{ width: `${Math.round(f.value * 100)}%` }}
+                  />
+                </span>
+                <span className="w-32 shrink-0 text-right text-text-muted">{f.detail}</span>
+              </li>
+            ))}
         </ul>
+
+        {/* Drags are drawn as what they take away, never as what they award. A filled
+            bar here is a problem, and no debt leaves it empty — the opposite of the
+            capacity bars above, which is the distinction the score itself turns on. */}
+        <p className="mb-1.5 mt-3 text-[11px] font-semibold uppercase tracking-wide text-text-muted">
+          Counting against it
+        </p>
+        <ul className="space-y-1">
+          {capacity.factors
+            .filter((f) => f.kind === "drag")
+            .map((f) => (
+              <li key={f.id} className="flex items-center gap-2 text-[11px] text-text-secondary">
+                <span className="w-32 shrink-0">
+                  {f.label}
+                  <span className="ml-1 text-text-muted">up to −{Math.round(f.weight * 100)}%</span>
+                </span>
+                <span className="h-1 flex-1 rounded-full bg-border-strong">
+                  <span
+                    className="block h-full rounded-full bg-status-critical"
+                    style={{ width: `${Math.round((1 - f.value) * 100)}%` }}
+                  />
+                </span>
+                <span className="w-32 shrink-0 text-right text-text-muted">
+                  {f.value === 1 ? `${f.detail} · nothing lost` : f.detail}
+                </span>
+              </li>
+            ))}
+        </ul>
+
         <p className="mt-2 text-[11px] leading-relaxed text-text-muted">
-          Every factor counts against the others — no single answer decides this.{" "}
+          The top six are what you have to invest with, and they split the score between
+          them. The two below only ever subtract — being debt-free and secure at work
+          doesn&apos;t buy you a riskier mix, it just costs you nothing.{" "}
           <span className="text-text-secondary">{capacity.strongest.label.toLowerCase()}</span> is
           doing the most to lift your score, and{" "}
           <span className="text-text-secondary">{capacity.weakest.label.toLowerCase()}</span> the

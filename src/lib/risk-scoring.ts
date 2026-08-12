@@ -13,15 +13,27 @@ import { formatCurrency } from "./format";
  * thing as the ability to absorb it, and only one of those is knowable from data.
  */
 
-interface Factor {
+/**
+ * `capacity` factors are things the user has, and they build the score.
+ * `drag` factors are things working against them, and they take it away.
+ *
+ * The distinction is the whole point. See `computeRiskCapacity`.
+ */
+export type FactorKind = "capacity" | "drag";
+
+export interface Factor {
   id: string;
   label: string;
-  /** Share of the capacity score, summing to 1. */
+  /**
+   * For a capacity factor, its share of the score — these sum to 1.
+   * For a drag, the most it can subtract.
+   */
   weight: number;
-  /** This user's standing on the factor, 0-1. */
+  /** This user's standing on the factor, 0-1. On a drag, 1 means "not a problem". */
   value: number;
   /** The underlying figure, for showing the work. */
   detail: string;
+  kind: FactorKind;
 }
 
 export interface RiskCapacity {
@@ -30,7 +42,7 @@ export interface RiskCapacity {
   factors: Factor[];
   /** The single factor doing most to hold the score down, for explaining it. */
   weakest: Factor;
-  /** The single factor doing most to lift it. */
+  /** The single capacity factor doing most to lift it. */
   strongest: Factor;
 }
 
@@ -39,7 +51,7 @@ function clamp01(v: number): number {
 }
 
 /**
- * Seven factors, every one of them able to be offset by the others.
+ * Six things you have, minus two things working against you.
  *
  * Income went through a hard ceiling and then a multiplier before landing here, and
  * both were wrong in the same way: they let one answer decide the outcome. Under the
@@ -49,11 +61,26 @@ function clamp01(v: number): number {
  * a real invested base could never climb out of "cautious" no matter how much the
  * rest of their position argued for it.
  *
- * A weighted sum has no such lever. Income is 18% of the answer — enough that a
- * small one pulls the score down a couple of points, not so much that it overrides
- * six other things we know to be true about this person. Everything scores against
- * the point where more of it stops buying capacity, so the weights mean what they
- * say rather than being distorted by an unbounded input.
+ * Replacing that with a flat weighted sum fixed the ceiling and introduced a subtler
+ * error: it paid people for the absence of problems. Being debt-free scored 12% and
+ * having a steady job scored 13%, so someone on $1,000 a month with $3,200 to their
+ * name collected a quarter of the model — more than half of everything they scored —
+ * for owing nobody and turning up to work. Both of those are the baseline this plan
+ * already assumes. Neither is money you can put at risk. The score drifted to the
+ * middle for anyone whose life was merely tidy, which is how a profile that plainly
+ * could not sit through a 20% drawdown came out at 5 and got handed a balanced mix.
+ *
+ * So the two kinds of input are kept apart. Six capacity factors — horizon, assets,
+ * income, cushion, surplus, experience — split 100% of the score between them, and
+ * every one of them is something the user actually has. Debt cost and job security
+ * are drags: at their best they subtract nothing, and at their worst they take away
+ * up to 22% and 18%. Nobody is paid for not having a problem, and no single factor
+ * can decide the answer in either direction.
+ *
+ * What that buys is the thing income used to be faking. Capacity now has to be
+ * *funded*, so a small balance reads as a small balance — while a low earner who is
+ * debt-free with secure work still lands well above the same earner carrying a card
+ * at 22%, because the drags are exactly what separates them.
  */
 export function computeRiskCapacity(intake: FinancialIntake): RiskCapacity {
   const income = Math.max(0, intake.monthlyIncome);
@@ -76,7 +103,12 @@ export function computeRiskCapacity(intake: FinancialIntake): RiskCapacity {
   const margin = income > 0 ? clamp01(surplus / income / 0.4) : 0;
   const stability =
     intake.incomeStability === "stable" ? 1 : intake.incomeStability === "somewhat stable" ? 0.5 : 0;
-  const debt = clamp01(1 - highestApr / 10);
+  // Not all debt is a reason to hold back. A 5% loan used to cost half this factor,
+  // which said something the rest of the app doesn't believe: that money is cheaper
+  // than the return the plan is built to earn, so carrying it isn't what stops you
+  // investing. A card at 22% is. Nothing below 6%, ramping to the full penalty at
+  // 20% — so the 8% that `riskGuards` warns on is where this starts to bite too.
+  const debt = clamp01((20 - highestApr) / 14);
   // Someone who already holds a few positions has sat through market moves without
   // selling, which is the behaviour the whole plan depends on.
   const experience = clamp01(holdings / 3);
@@ -85,74 +117,90 @@ export function computeRiskCapacity(intake: FinancialIntake): RiskCapacity {
     {
       id: "horizon",
       label: "Time horizon",
-      weight: 0.19,
+      weight: 0.26,
       value: horizon,
       detail: `${intake.timeHorizonYears} ${intake.timeHorizonYears === 1 ? "year" : "years"}`,
-    },
-    {
-      id: "income",
-      label: "Monthly income",
-      weight: 0.17,
-      value: incomeLevel,
-      detail: formatCurrency(income),
+      kind: "capacity",
     },
     {
       id: "assets",
       label: "Savings & investments",
-      weight: 0.15,
+      weight: 0.21,
       value: assets,
       detail:
         expenses > 0
           ? `${Math.round((intake.currentSavings + invested) / expenses)} months of costs`
           : formatCurrency(intake.currentSavings + invested),
+      kind: "capacity",
     },
     {
-      id: "stability",
-      label: "Job security",
-      weight: 0.13,
-      value: stability,
-      detail: intake.incomeStability,
-    },
-    {
-      id: "debt",
-      label: "Debt cost",
-      weight: 0.12,
-      value: debt,
-      detail: highestApr > 0 ? `${highestApr}% APR` : "no debt",
+      id: "income",
+      label: "Monthly income",
+      weight: 0.18,
+      value: incomeLevel,
+      detail: formatCurrency(income),
+      kind: "capacity",
     },
     {
       id: "cushion",
       label: "Emergency cushion",
-      weight: 0.1,
+      weight: 0.14,
       value: cushion,
       detail:
         target > 0 ? `${Math.round((intake.currentSavings / target) * 100)}% of target` : "no target set",
+      kind: "capacity",
     },
     {
       id: "margin",
       label: "Monthly surplus",
-      weight: 0.09,
+      weight: 0.13,
       value: margin,
       detail: income > 0 ? `${Math.round((surplus / income) * 100)}% of income` : "no income entered",
+      kind: "capacity",
     },
     {
       id: "experience",
       label: "Investing experience",
-      weight: 0.05,
+      weight: 0.08,
       value: experience,
       detail: holdings === 0 ? "nothing held yet" : `${holdings} holding${holdings === 1 ? "" : "s"}`,
+      kind: "capacity",
+    },
+    {
+      id: "debt",
+      label: "Debt cost",
+      weight: 0.22,
+      value: debt,
+      detail: highestApr > 0 ? `${highestApr}% APR` : "no debt",
+      kind: "drag",
+    },
+    {
+      id: "stability",
+      label: "Job security",
+      weight: 0.18,
+      value: stability,
+      detail: intake.incomeStability,
+      kind: "drag",
     },
   ];
 
-  const weighted = factors.reduce((sum, f) => sum + f.weight * f.value, 0);
+  // Capacity is what you have; the drags are taken off the top of it. A drag sitting
+  // at 1 costs nothing, which is the point — nobody is credited for being debt-free,
+  // they are simply not charged for the alternative.
+  const built = factors.reduce((sum, f) => (f.kind === "capacity" ? sum + f.weight * f.value : sum), 0);
+  const lost = factors.reduce((sum, f) => (f.kind === "drag" ? sum + f.weight * (1 - f.value) : sum), 0);
 
-  // Ranked by how much weight each factor is leaving on the table, so the copy can
-  // name the one thing most responsible for the number in either direction.
+  // Ranked by how much each factor is costing — a capacity factor by the weight it
+  // leaves on the table, a drag by what it actively subtracts. The two are the same
+  // arithmetic, so the copy can name the single thing most responsible for the number.
   const byShortfall = [...factors].sort((a, b) => b.weight * (1 - b.value) - a.weight * (1 - a.value));
-  const byContribution = [...factors].sort((a, b) => b.weight * b.value - a.weight * a.value);
+  // Only capacity factors lift the score, so only they can be the strongest.
+  const byContribution = factors
+    .filter((f) => f.kind === "capacity")
+    .sort((a, b) => b.weight * b.value - a.weight * a.value);
 
   return {
-    score: clampRisk(1 + 9 * weighted),
+    score: clampRisk(1 + 9 * clamp01(built - lost)),
     factors,
     weakest: byShortfall[0],
     strongest: byContribution[0],
