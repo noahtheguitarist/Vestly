@@ -156,17 +156,6 @@ export function IntakeForm({
             <option value="stable">Stable</option>
           </select>
         </Field>
-        <Field label="Stated risk tolerance" hint="How you'd describe your comfort with volatility">
-          <select
-            className={inputClass}
-            value={form.statedRiskTolerance}
-            onChange={(e) => set("statedRiskTolerance", e.target.value as FinancialIntake["statedRiskTolerance"])}
-          >
-            <option value="low">Low — I don&apos;t want to see big swings</option>
-            <option value="medium">Medium — some ups and downs are okay</option>
-            <option value="high">High — I can ride out volatility for growth</option>
-          </select>
-        </Field>
       </div>
 
       <ExistingHoldings holdings={form.existingHoldings ?? []} onChange={setHoldings} />

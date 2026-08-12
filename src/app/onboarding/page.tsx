@@ -18,7 +18,7 @@ import { IntakeForm } from "@/components/finances/IntakeForm";
 import { HelpTip } from "@/components/ui/HelpTip";
 import { VestlyMark, VestlyWordmark } from "@/components/brand/Logo";
 import { FINANCIAL_INTAKE, safeToInvest, emergencyFundStatus } from "@/lib/mock-data";
-import { computeRiskScore, riskFactor, clampRisk } from "@/lib/risk-scoring";
+import { computeRiskCapacity, riskFactor, clampRisk, type RiskCapacity } from "@/lib/risk-scoring";
 import { splitAllocation } from "@/lib/trading/allocation";
 import { formatCurrency } from "@/lib/format";
 import type { FinancialIntake } from "@/lib/types";
@@ -39,9 +39,10 @@ export default function OnboardingPage() {
   const [step, setStep] = useState(0);
   const [intake, setIntake] = useState<FinancialIntake>(FINANCIAL_INTAKE);
 
-  // The questionnaire proposes a risk score; the slider lets the user override it,
-  // and the override is what drives every downstream number.
-  const suggestedRisk = computeRiskScore(intake);
+  // The user's finances propose a risk score; the slider lets them override it, and
+  // the override is what drives every downstream number.
+  const capacity = useMemo(() => computeRiskCapacity(intake), [intake]);
+  const suggestedRisk = capacity.score;
   const [riskOverride, setRiskOverride] = useState<number | null>(null);
   const riskScore = riskOverride ?? suggestedRisk;
 
@@ -329,7 +330,12 @@ export default function OnboardingPage() {
           </div>
 
           {/* Risk profile — interactive, and it drives the holdings below */}
-          <RiskCard score={riskScore} suggested={suggestedRisk} onChange={(v) => setRiskOverride(v)} />
+          <RiskCard
+            score={riskScore}
+            suggested={suggestedRisk}
+            capacity={capacity}
+            onChange={(v) => setRiskOverride(v)}
+          />
 
           {/* Emergency fund — capped at 100% */}
           <EmergencyFundCard status={ef} months={intake.emergencyFundTargetMonths} />
@@ -438,10 +444,12 @@ export default function OnboardingPage() {
 function RiskCard({
   score,
   suggested,
+  capacity,
   onChange,
 }: {
   score: number;
   suggested: number;
+  capacity: RiskCapacity;
   onChange: (v: number) => void;
 }) {
   const factor = riskFactor(score);
@@ -505,6 +513,37 @@ function RiskCard({
         its peak in a bad stretch and stay there for months. That&apos;s expected behavior, not a
         failure — but pick a level you could actually sit through without selling.
       </p>
+
+      {/* The score is read off the user's finances rather than asked for, so it has to
+          show its working — otherwise a strong saver on a small income sees a 3 and
+          has no idea which answer produced it. */}
+      <div className="mt-3 rounded-xl border border-border-strong bg-surface p-3">
+        <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-text-muted">
+          How we got {suggested} / 10
+        </p>
+        <ul className="space-y-1">
+          {capacity.factors.map((f) => (
+            <li key={f.id} className="flex items-center gap-2 text-[11px] text-text-secondary">
+              <span className="w-28 shrink-0">{f.label}</span>
+              <span className="h-1 flex-1 rounded-full bg-border-strong">
+                <span
+                  className="block h-full rounded-full bg-brand"
+                  style={{ width: `${Math.round(f.value * 100)}%` }}
+                />
+              </span>
+              <span className="w-28 shrink-0 text-right text-text-muted">{f.detail}</span>
+            </li>
+          ))}
+        </ul>
+        {capacity.capped && (
+          <p className="mt-2 text-[11px] leading-relaxed text-text-muted">
+            Those five put you at {capacity.uncapped}/10, but a monthly income of{" "}
+            {formatCurrency(capacity.income)} brings it down to {suggested}. Good habits on a small
+            income are still a small income — there isn&apos;t enough behind the money to rebuild
+            quickly from a bad year, so the plan stays cautious until the income grows.
+          </p>
+        )}
+      </div>
     </div>
   );
 }

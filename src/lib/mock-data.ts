@@ -579,7 +579,6 @@ export const FINANCIAL_INTAKE: FinancialIntake = {
   timeHorizonYears: 10,
   existingInvestmentsValue: 0,
   existingHoldings: [],
-  statedRiskTolerance: "medium",
   incomeStability: "stable",
 };
 

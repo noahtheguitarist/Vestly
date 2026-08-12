@@ -88,7 +88,6 @@ export interface FinancialIntake {
    *  total don't have to reduce the list. */
   existingInvestmentsValue: number;
   existingHoldings: ExistingHolding[];
-  statedRiskTolerance: "low" | "medium" | "high";
   incomeStability: "unstable" | "somewhat stable" | "stable";
 }
 

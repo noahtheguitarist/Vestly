@@ -2,34 +2,142 @@ import type { FinancialIntake } from "./types";
 import { emergencyFundTarget } from "./mock-data";
 
 /**
- * Stated risk tolerance is the anchor — what the user picked is what they see:
- * low = 4, medium = 6, high = 8. Time horizon and income stability nudge it a
- * point or two either way, because a 2-year horizon really does argue for less
- * risk than a 30-year one even at the same stated comfort level.
+ * The risk score is derived from the user's finances, not from asking them.
  *
- * Note this deliberately no longer silently clamps the score when the emergency
- * fund is short or high-interest debt exists. That guard still exists — but it
- * belongs in `safeToInvest`, which zeroes out the *amount*. Rewriting the risk
- * number instead made the profile disagree with what the user just selected.
+ * It used to be anchored on a "how do you feel about volatility" dropdown, with the
+ * money only nudging it a point either way. That measured willingness, and then
+ * presented it as though it were capacity: someone on $1,000 a month who picked
+ * "High" was handed an 8/10 and an aggressive portfolio, and the number never moved
+ * no matter what their actual position was. Comfort with volatility is not the same
+ * thing as the ability to absorb it, and only one of those is knowable from data.
+ *
+ * Two stages, because they answer different questions.
  */
-const TOLERANCE_BASE: Record<FinancialIntake["statedRiskTolerance"], number> = {
-  low: 4,
-  medium: 6,
-  high: 8,
-};
+
+interface Factor {
+  id: string;
+  label: string;
+  /** Share of the capacity score, summing to 1. */
+  weight: number;
+  /** This user's standing on the factor, 0-1. */
+  value: number;
+  /** The underlying figure, for showing the work. */
+  detail: string;
+}
+
+export interface RiskCapacity {
+  /** What the rest of the app uses. */
+  score: number;
+  factors: Factor[];
+  /** What the factors alone would give, before income scales them. */
+  uncapped: number;
+  /** 0.2-1. How much of that score the user's income can actually support. */
+  incomeFactor: number;
+  /** True when income pulled the score below what the factors alone would give. */
+  capped: boolean;
+  /** The income the scaling was read off, for explaining it. */
+  income: number;
+}
+
+function clamp01(v: number): number {
+  return Math.max(0, Math.min(1, v));
+}
+
+/**
+ * How much of the factor score a given monthly income can actually support, 0.2-1.
+ *
+ * Ratios describe how well someone is playing the hand they have; they say nothing
+ * about how big the hand is. A person earning $1,000 a month can run a 50% savings
+ * rate and a year of expenses in cash — genuinely excellent habits — and still have
+ * little capacity to absorb a 25% drawdown, because there is no surplus behind it to
+ * rebuild from and no way to earn the loss back quickly. Income is what turns a bad
+ * year from a setback into a crisis, so it belongs above the other factors rather
+ * than averaged in among them, where strong ratios would drown it out.
+ *
+ * It scales the score rather than capping it. A hard ceiling was the first attempt
+ * and it made the other five factors decorative: at $1,000 a month, a 30-year
+ * horizon with a full cushion and a 2-year horizon with no savings both pinned to
+ * exactly the ceiling, and the breakdown showed five bars that had changed nothing.
+ * Scaling compresses the range instead — a small income means a cautious plan, but
+ * horizon and cushion still move it within what that income can carry.
+ */
+function incomeFactorFor(monthlyIncome: number): number {
+  return clamp01(0.2 + 0.8 * clamp01((monthlyIncome - 500) / 7_500));
+}
+
+export function computeRiskCapacity(intake: FinancialIntake): RiskCapacity {
+  const income = Math.max(0, intake.monthlyIncome);
+  const expenses = Math.max(0, intake.fixedMonthlyExpenses);
+  const target = emergencyFundTarget(intake);
+  const surplus = income - expenses;
+  const highestApr = intake.debts.reduce((m, d) => Math.max(m, d.apr), 0);
+
+  // Each factor is scored 0-1 against the point where more of it stops buying more
+  // capacity: 20 years of runway, twice the emergency-fund target, a 40% surplus.
+  const horizon = clamp01((intake.timeHorizonYears - 1) / 19);
+  const cushion =
+    target > 0 ? clamp01(intake.currentSavings / target / 2) : intake.currentSavings > 0 ? 1 : 0;
+  const margin = income > 0 ? clamp01(surplus / income / 0.4) : 0;
+  const stability =
+    intake.incomeStability === "stable" ? 1 : intake.incomeStability === "somewhat stable" ? 0.5 : 0;
+  const debt = clamp01(1 - highestApr / 10);
+
+  const factors: Factor[] = [
+    {
+      id: "horizon",
+      label: "Time horizon",
+      weight: 0.35,
+      value: horizon,
+      detail: `${intake.timeHorizonYears} ${intake.timeHorizonYears === 1 ? "year" : "years"}`,
+    },
+    {
+      id: "cushion",
+      label: "Emergency cushion",
+      weight: 0.2,
+      value: cushion,
+      detail: target > 0 ? `${Math.round((intake.currentSavings / target) * 100)}% of target` : "no target set",
+    },
+    {
+      id: "margin",
+      label: "Monthly surplus",
+      weight: 0.2,
+      value: margin,
+      detail: income > 0 ? `${Math.round((surplus / income) * 100)}% of income` : "no income entered",
+    },
+    {
+      id: "stability",
+      label: "Income stability",
+      weight: 0.15,
+      value: stability,
+      detail: intake.incomeStability,
+    },
+    {
+      id: "debt",
+      label: "Debt cost",
+      weight: 0.1,
+      value: debt,
+      detail: highestApr > 0 ? `${highestApr}% APR` : "no debt",
+    },
+  ];
+
+  const weighted = factors.reduce((sum, f) => sum + f.weight * f.value, 0);
+  const uncapped = clampRisk(1 + 9 * weighted);
+  const incomeFactor = incomeFactorFor(income);
+
+  return {
+    // Scaled about 1 rather than 0, so the floor of the scale stays "safest" and a
+    // small income compresses the distance above it.
+    score: clampRisk(1 + (uncapped - 1) * incomeFactor),
+    factors,
+    uncapped,
+    incomeFactor,
+    capped: incomeFactor < 1 && clampRisk(1 + (uncapped - 1) * incomeFactor) < uncapped,
+    income,
+  };
+}
 
 export function computeRiskScore(intake: FinancialIntake): number {
-  let score = TOLERANCE_BASE[intake.statedRiskTolerance];
-
-  // Horizon: money needed soon can't ride out a drawdown.
-  if (intake.timeHorizonYears <= 2) score -= 2;
-  else if (intake.timeHorizonYears <= 5) score -= 1;
-  else if (intake.timeHorizonYears >= 15) score += 1;
-
-  // Unstable income means you're likelier to need to sell at a bad moment.
-  if (intake.incomeStability === "unstable") score -= 1;
-
-  return clampRisk(score);
+  return computeRiskCapacity(intake).score;
 }
 
 export function clampRisk(score: number): number {
